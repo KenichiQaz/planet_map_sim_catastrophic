@@ -2,7 +2,7 @@
 // shallow surrounding ocean, and pressurized water beneath the interior.
 
 import { MinHeap } from '../core/heap.ts';
-import { nearestCell } from '../core/icosphere.ts';
+import { nearestCell, gridScale } from '../core/icosphere.ts';
 import { mulberry32, deriveSeed, randomUnitVector } from '../core/random.ts';
 import { RockType, type SimParams } from '../core/types.ts';
 import type { WorldState } from '../core/world.ts';
@@ -102,7 +102,7 @@ export function buildSupercontinent(state: WorldState, params: SimParams): void 
     const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
     if (isLand[i]) {
       const relief = 0.5 + 0.5 * reliefNoise.fbm(x * 3, y * 3, z * 3, 3);
-      const taper = Math.min(1, (coastDist[i] + 1) / 4);
+      const taper = Math.min(1, (coastDist[i] + 1) / (4 * gridScale(grid))); // ~4 reference cells
       // Inland depressions are filled up to MIN_LAND_ELEVATION (shallow lowland basins).
       state.elevation[i] = Math.min(
         MAX_LAND_ELEVATION,

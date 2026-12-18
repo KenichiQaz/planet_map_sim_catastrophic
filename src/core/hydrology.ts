@@ -3,6 +3,7 @@
 // River incision and sediment transport live in erosion.ts so they run once per tick.
 
 import { MinHeap } from './heap.ts';
+import { gridScale, type IcoGrid } from './icosphere.ts';
 import type { WorldState } from './world.ts';
 
 export const EARTH_RADIUS_M = 6_371_000;
@@ -14,6 +15,11 @@ export const VERTICAL_EXAGGERATION = 60;
  * (~2000 km of drainage; post-catastrophe continents are too narrow for 50).
  */
 export const RIVER_THRESHOLD = 5;
+
+/** RIVER_THRESHOLD for a grid: drainage counts cells, so it scales with cell area. */
+export function riverThreshold(grid: IcoGrid): number {
+  return RIVER_THRESHOLD * gridScale(grid) ** 2;
+}
 const FILL_EPSILON = 0.01;
 const LAKE_MIN_DEPTH = 1;
 
@@ -176,5 +182,5 @@ export function stepHydrology(state: WorldState): HydrologyResult {
 
 /** Whether a cell carries a river at the current threshold. */
 export function isRiver(state: WorldState, i: number): boolean {
-  return state.elevation[i] >= state.seaLevel && state.flowAccumulation[i] > RIVER_THRESHOLD;
+  return state.elevation[i] >= state.seaLevel && state.flowAccumulation[i] > riverThreshold(state.grid);
 }

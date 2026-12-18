@@ -5,12 +5,12 @@
 // Sizes are in grid spacings (~220 km at level 5) so craters stay visible on the
 // simulation grid; real craters this wide are very rare, but this is a fantasy map.
 
-import { cellsWithinHops, nearestCell } from './icosphere.ts';
+import { cellsWithinHops, nearestCell, gridScale } from './icosphere.ts';
 import { RockType } from './types.ts';
 import type { WorldState } from './world.ts';
 
 export interface ImpactSpec {
-  /** Crater radius, in grid spacings. */
+  /** Crater radius, in reference-grid spacings (~220 km; see gridScale). */
   radius: number;
   /** Floor depth below the pre-impact surface (m). */
   depth: number;
@@ -54,7 +54,7 @@ export function impact(state: WorldState, x: number, y: number, z: number, size:
   x /= l; y /= l; z /= l;
   const centre = nearestCell(grid, x, y, z);
   const ocean = state.elevation[centre] < state.seaLevel;
-  const R = spec.radius;
+  const R = spec.radius * gridScale(grid); // in this grid's spacings
   const cells: number[] = [];
   cellsWithinHops(grid, centre, Math.ceil(R * 2.6) + 1, cells);
   for (const i of cells) {

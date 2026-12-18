@@ -2,7 +2,7 @@ import { test, assert } from './harness.ts';
 import { finalWorld } from './full-run.ts';
 import { cloneWorldState } from '../src/core/world.ts';
 import { impact, IMPACT_SIZES, WINTER_DECAY } from '../src/core/impacts.ts';
-import { cellsWithinHops } from '../src/core/icosphere.ts';
+import { cellsWithinHops, gridScale } from '../src/core/icosphere.ts';
 import { DEFAULT_PARAMS } from '../src/core/types.ts';
 import { Simulation, EXTRA_ERA, AFTERMATH_ERA, ERA_CONFIG } from '../worker/pipeline.ts';
 
@@ -15,11 +15,12 @@ test('meteors: an impact digs a bowl with a raised rim and starts an impact wint
   const p = s.grid.positions;
   const rec = impact(s, p[c * 3], p[c * 3 + 1], p[c * 3 + 2], 'large');
   const spec = IMPACT_SIZES.large;
+  const R = spec.radius * gridScale(s.grid); // crater radius in this grid's spacings
   const ring: number[] = [];
-  cellsWithinHops(s.grid, c, Math.ceil(spec.radius * 2), ring);
+  cellsWithinHops(s.grid, c, Math.ceil(R * 2), ring);
   let rimRise = 0;
   for (const j of ring) {
-    const r = Math.acos(Math.min(1, p[j * 3] * p[c * 3] + p[j * 3 + 1] * p[c * 3 + 1] + p[j * 3 + 2] * p[c * 3 + 2])) / s.grid.spacing / spec.radius;
+    const r = Math.acos(Math.min(1, p[j * 3] * p[c * 3] + p[j * 3 + 1] * p[c * 3 + 1] + p[j * 3 + 2] * p[c * 3 + 2])) / s.grid.spacing / R;
     if (r > 0.95 && r < 1.3) rimRise = Math.max(rimRise, s.elevation[j] - before[j]);
   }
   const floor: number[] = [];

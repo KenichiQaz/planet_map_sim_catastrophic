@@ -8,7 +8,7 @@
 //   - 2+ claims  -> collision: the more buoyant crust wins, the other subducts
 // Boundaries are then classified every tick from relative plate velocity.
 
-import { nearestCell } from './icosphere.ts';
+import { nearestCell, gridScale } from './icosphere.ts';
 import { mulberry32, deriveSeed, randomUnitVector } from './random.ts';
 import { BoundaryType, RockType } from './types.ts';
 import type { WorldState } from './world.ts';
@@ -47,7 +47,10 @@ export interface BoundaryMap {
   type: Uint8Array; // BoundaryType
   /** Plate id across the boundary, or -1. */
   other: Int32Array;
-  /** Approach rate in cells per tick (positive = converging, negative = separating). */
+  /**
+   * Approach rate in reference-grid cell spacings (~220 km, see gridScale) per tick, so
+   * rates keyed to it mean the same on any grid (positive = converging, negative = separating).
+   */
   convergence: Float32Array;
   /** 1 if this cell is the overriding side of an ocean–continent / ocean–ocean convergence. */
   overriding: Uint8Array;
@@ -270,13 +273,16 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
   // Spread uplift inland over the same plate's buoyant crust, then apply it.
   const off = grid.nbrOffsets;
   const list = grid.nbrList;
-  for (let pass = 0; pass < OROGEN_WIDTH; pass++) {
+  // Widths and falloffs below are in reference-grid cells; gridScale converts them.
+  const res = gridScale(grid);
+  const spread = OROGEN_SPREAD ** (1 / res);
+  for (let pass = 0; pass < Math.round(OROGEN_WIDTH * res); pass++) {
     const next = uplift.slice();
     for (let i = 0; i < n; i++) {
       if (!isBuoyant(rock[i]) || bmap.subducting[i]) continue;
       for (let k = off[i], e = off[i + 1]; k < e; k++) {
         const j = list[k];
-        if (state.plateId[j] === state.plateId[i]) next[i] = Math.max(next[i], uplift[j] * OROGEN_SPREAD);
+        if (state.plateId[j] === state.plateId[i]) next[i] = Math.max(next[i], uplift[j] * spread);
       }
     }
     uplift.set(next);
@@ -284,10 +290,11 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
   // Flexure: a range's weight bends the crust just beyond it down into a foreland
   // basin (on either plate), where rivers gather and lakes and inland seas form.
   let reach = uplift.slice();
-  for (let pass = 0; pass < FLEX_REACH; pass++) {
+  const flexFalloff = 0.7 ** (1 / res);
+  for (let pass = 0; pass < Math.round(FLEX_REACH * res); pass++) {
     const next = reach.slice();
     for (let i = 0; i < n; i++) {
-      for (let k = off[i], e = off[i + 1]; k < e; k++) next[i] = Math.max(next[i], reach[list[k]] * 0.7);
+      for (let k = off[i], e = off[i + 1]; k < e; k++) next[i] = Math.max(next[i], reach[list[k]] * flexFalloff);
     }
     reach = next;
   }
@@ -420,14 +427,16 @@ function dragField(state: WorldState, plates: Plate[], mass: Float64Array): Drag
     weight[i] = DRAG_COUPLING * share * pull(mass, plate[i], f[0]);
     partner[i] = f[0];
   }
-  for (let pass = 0; pass < DRAG_REACH; pass++) {
+  const res = gridScale(grid);
+  const falloff = DRAG_FALLOFF ** (1 / res);
+  for (let pass = 0; pass < Math.round(DRAG_REACH * res); pass++) {
     const nw = weight.slice();
     const np = partner.slice();
     for (let i = 0; i < n; i++) {
       for (let k = off[i], e = off[i + 1]; k < e; k++) {
         const j = list[k];
         if (plate[j] !== plate[i] || partner[j] < 0) continue;
-        const w = weight[j] * DRAG_FALLOFF;
+        const w = weight[j] * falloff;
         if (w > nw[i]) { nw[i] = w; np[i] = partner[j]; }
       }
     }
@@ -482,7 +491,8 @@ function exchangeMomentum(state: WorldState, plates: Plate[], mass: Float64Array
     for (let q = p + 1; q < P; q++) {
       const c = contact[p * P + q];
       if (c <= 0) continue;
-      const k = Math.min(0.5, MOMENTUM_COUPLING * c * dt);
+      // A finer grid has more cells per km of fault: count contact in reference cells.
+      const k = Math.min(0.5, (MOMENTUM_COUPLING * c * dt) / gridScale(state.grid));
       const wp = plates[p].velocity;
       const wq = plates[q].velocity;
       const sp = k * pull(mass, p, q); // the lighter plate gets the larger share
@@ -522,6 +532,12 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float
   const nPress = new Float32Array(n);
   const nMagma = new Float32Array(n);
 
+  // On a finer grid a plate steps gridScale times as often, through gridScale times as
+  // many cells per km of front, each 1/gridScale² the area: the crust consumed per km
+  // per tick is the same, so per-cell thickening and accretion stay as they are. Magma
+  // is a per-cell budget, though (eruptions have a fixed size), so its feed per event
+  // shrinks by gridScale²: the eruptions per km of arc stay the same.
+  const magmaPerEvent = 0.15 / gridScale(grid) ** 2;
   const candPlates = new Int32Array(8);
   const claimP = new Int32Array(8);
   const claimJ = new Int32Array(8);
@@ -625,7 +641,7 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float
         nFrac[i] = Math.max(nFrac[i], frac[jl]);
       } else {
         // Subduction feeds the overriding side's magma chamber.
-        nMagma[i] += 0.15;
+        nMagma[i] += magmaPerEvent;
       }
       nSed[i] += sed[jl] * 0.5; // accretionary wedge
       nPress[i] += press[jl]; // stored water is carried, not destroyed
@@ -751,7 +767,7 @@ function classifyBoundaries(state: WorldState, plates: Plate[], rank: Float64Arr
     const bestJ = f[4];
     const norm = f[3];
     bmap.other[i] = q;
-    bmap.convergence[i] = (-f[1] * dt) / spacing;
+    bmap.convergence[i] = (-f[1] * dt) / (spacing * gridScale(grid));
     bmap.friction[i] = f[2] > 1e-12 ? slidingShare(norm) : 0;
     if (norm < CONVERGENT_DOT) {
       bmap.type[i] = BoundaryType.Convergent;
@@ -798,7 +814,7 @@ export function buckle(state: WorldState, plates: Plate[], bmap: BoundaryMap): v
       for (let k = 0; k < FOLD_WAVES; k++) {
         const [dx, dy, dz] = randomUnitVector(rng);
         const cells = FOLD_MIN_CELLS + rng() * (FOLD_MAX_CELLS - FOLD_MIN_CELLS);
-        const w = (2 * Math.PI) / (cells * grid.spacing);
+        const w = (2 * Math.PI) / (cells * grid.spacing * gridScale(grid));
         f.set([dx * w, dy * w, dz * w, rng() * 2 * Math.PI, 1 / FOLD_WAVES], k * 5);
       }
       p.folds = f;

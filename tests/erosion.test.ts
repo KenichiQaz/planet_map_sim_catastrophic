@@ -1,6 +1,6 @@
 import { test, assert } from './harness.ts';
 import { tectonicWorld } from './fixtures.ts';
-import { stepHydrology, cellDistanceMeters, slopeAngle, RIVER_THRESHOLD } from '../src/core/hydrology.ts';
+import { stepHydrology, cellDistanceMeters, slopeAngle, riverThreshold } from '../src/core/hydrology.ts';
 import { stepErosion, stepLakeOutlets, MAX_STABLE_SLOPE } from '../src/core/erosion.ts';
 import { finalWorld } from './full-run.ts';
 import { cloneWorldState } from '../src/core/world.ts';
@@ -70,7 +70,7 @@ test('shattered crust erodes faster than intact crust', () => {
   let lostA = 0, lostB = 0;
   for (let i = 0; i < before.length; i++) {
     // River cells: incision is what fracture speeds up (slope collapse and creep are not).
-    if (before[i] < a.seaLevel || a.flowAccumulation[i] < RIVER_THRESHOLD) continue;
+    if (before[i] < a.seaLevel || a.flowAccumulation[i] < riverThreshold(a.grid)) continue;
     lostA += Math.max(0, before[i] - a.elevation[i]);
     lostB += Math.max(0, before[i] - b.elevation[i]);
   }

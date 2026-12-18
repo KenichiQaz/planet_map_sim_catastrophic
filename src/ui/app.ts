@@ -7,7 +7,7 @@ import { PROJECTIONS, getProjection, type ProjectionId } from '../rendering/proj
 import { upsample, type Upsampled } from '../rendering/raster.ts';
 import { IMPACT_SIZE_NAMES, type ImpactRecord, type ImpactSize } from '../core/impacts.ts';
 import type { GlobeColorMode } from '../rendering/colors.ts';
-import { subdivide } from '../core/icosphere.ts';
+import { subdivide, SIM_GRID_LEVEL } from '../core/icosphere.ts';
 import { deserializeWorldState, serializeWorldState, cloneWorldState, type WorldState } from '../core/world.ts';
 import type { SimParams } from '../core/types.ts';
 import type { FromWorker, ToWorker } from '../../worker/protocol.ts';
@@ -67,7 +67,7 @@ export function startApp(root: HTMLElement): void {
   const canvas = el('canvas', 'globe');
   root.append(canvas);
   const globe = new GlobeRenderer(canvas);
-  globe.init(subdivide(5));
+  globe.init(subdivide(SIM_GRID_LEVEL));
   const onResize = () => globe.resize(window.innerWidth, window.innerHeight);
   window.addEventListener('resize', onResize);
   onResize();

@@ -2,7 +2,7 @@ import { test, assert } from './harness.ts';
 import { generateWorld } from '../src/generation/index.ts';
 import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
 import { stepTectonics, OROGEN_WIDTH, buckle, createBoundaryMap, Plate, syncPlateCells, STEP_FRACTION, DRAG_REACH } from '../src/core/plates.ts';
-import { subdivide } from '../src/core/icosphere.ts';
+import { subdivide, gridScale } from '../src/core/icosphere.ts';
 import { createWorldState } from '../src/core/world.ts';
 import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
 import { totalSubsurface } from '../src/core/world.ts';
@@ -196,7 +196,8 @@ test('squeezed plates buckle into folds that average out and travel with the pla
   // Squeeze plate 0 only, along its first few cells.
   const bmap = createBoundaryMap(n);
   let squeezed = 0;
-  for (const i of plates[0].cells) if (squeezed++ < 40) { bmap.type[i] = BoundaryType.Convergent; bmap.convergence[i] = 0.2; }
+  // A front of 40 reference cells (gridScale converts to this grid).
+  for (const i of plates[0].cells) if (squeezed++ < 40 * gridScale(s.grid)) { bmap.type[i] = BoundaryType.Convergent; bmap.convergence[i] = 0.2; }
   const before = s.elevation.slice();
   for (let t = 0; t < 60; t++) buckle(s, plates, bmap);
   let sum = 0, sq = 0, cnt = 0, others = 0;

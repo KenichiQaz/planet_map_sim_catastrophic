@@ -32,7 +32,7 @@ Directory structure:
   public/, assets/               empty (reserved)
 Commands:
   npm run dev        Vite dev server (http://localhost:5173)
-  npm test           all Node tests (steps 1–11), ~20 s
+  npm test           all Node tests (steps 1–11), ~4–5 min
   npm run build      tsc --noEmit + vite build
   bend PROOF.bend [--verdict]   must print ALL PROOFS CHECK before committing
   Dev URL flags: ?seed=N&tilt=D&run=1&export=1 (auto-run / auto-export, used for e2e checks)

@@ -40,6 +40,20 @@ const BASE_FACES: number[] = [
   4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
 ];
 
+/** Subdivision level of the simulation grid (40,962 cells). */
+export const SIM_GRID_LEVEL = 6;
+/** Level the engines' tuning constants were calibrated on (10,242 cells, ~220 km spacing). */
+export const REFERENCE_GRID_LEVEL = 5;
+
+/**
+ * Resolution of a grid relative to the calibration grid: 1 at level 5, 2 at level 6.
+ * Constants tuned in cells or hops (lengths) scale by it, cell counts (areas) by its
+ * square, so a finer grid keeps the same physical planet.
+ */
+export function gridScale(grid: IcoGrid): number {
+  return 2 ** (grid.level - REFERENCE_GRID_LEVEL);
+}
+
 /** Number of cells at a subdivision level: 10 * 4^level + 2. */
 export function cellCountForLevel(level: number): number {
   return 10 * 4 ** level + 2;

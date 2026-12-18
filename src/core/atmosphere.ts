@@ -2,7 +2,7 @@
 // transport and orographic precipitation -> Whittaker biomes.
 // Axial tilt (state.axialTilt, degrees) drives every calculation here.
 
-import { cellLatitude } from './icosphere.ts';
+import { cellLatitude, gridScale } from './icosphere.ts';
 import { BiomeType, NO_BIOME } from './types.ts';
 import type { WorldState } from './world.ts';
 import { stepOcean, inwardDirections } from './ocean.ts';
@@ -22,6 +22,7 @@ export const FOEHN_WARMING = 3.3;
 export const WIND_ROUGHNESS_HEIGHT = 4000;
 /** Relief (m) at which a range blocks the uphill wind component completely. */
 export const WIND_BLOCK_RELIEF = 2500;
+/** Moisture transport hops per tick on the reference grid (× gridScale on finer ones). */
 const MOISTURE_ITERATIONS = 6;
 const CORIOLIS_STRENGTH = 1.0;
 
@@ -107,7 +108,9 @@ export function orographicLift(state: WorldState, i: number, scratch?: Float64Ar
   const sea = state.seaLevel;
   const hi = Math.max(state.elevation[i], sea);
   const hd = Math.max(state.elevation[down], sea);
-  return ((hd - hi) / 1000) * best;
+  // Height difference per reference-grid spacing (see gridScale), so a slope lifts
+  // the air the same on any grid.
+  return ((hd - hi) / 1000) * best * gridScale(grid);
 }
 
 /** Latitude-band precipitation factor: wet ITCZ, dry subtropical highs, wet mid-latitude fronts. */
@@ -139,6 +142,8 @@ function zonalWind(latDeg: number): [number, number] {
 
 export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
   const grid = state.grid;
+  // Hop counts below are tuned on the reference grid; gridScale converts them.
+  const res = gridScale(grid);
   const n = grid.cellCount;
   const pos = grid.positions;
   const off = grid.nbrOffsets;
@@ -170,7 +175,8 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
       if (lift < 0) T[i] += FOEHN_WARMING * Math.min(2, -lift);
     }
   }
-  for (let pass = 0; pass < 2; pass++) {
+  // Diffusion reach grows with the square root of the passes: gridScale² passes.
+  for (let pass = 0; pass < 2 * res * res; pass++) {
     const nt = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       let s = 0;
@@ -225,7 +231,8 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     u += fu * c + fv * s;
     v += -fu * s + fv * c;
     if (elev[i] >= sea) {
-      // Terrain gradient (east/north, metres per neighbour step) and local relief.
+      // Terrain gradient (east/north, metres per neighbour step; only its direction is
+      // used) and local relief.
       const hi = Math.max(elev[i], sea);
       let ge = 0, gn = 0, relief = 0;
       for (let k = off[i], e = off[i + 1]; k < e; k++) {
@@ -243,7 +250,7 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
         // Remove part of the component blowing uphill: air flows around ranges.
         const up = (u * ge + v * gn) / gl;
         if (up > 0) {
-          const block = Math.min(0.85, relief / WIND_BLOCK_RELIEF);
+          const block = Math.min(0.85, (relief * res) / WIND_BLOCK_RELIEF); // relief per reference spacing
           u -= (block * up * ge) / gl;
           v -= (block * up * gn) / gl;
         }
@@ -284,7 +291,10 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     }
   }
   let H = state.humidity;
-  for (let it = 0; it < MOISTURE_ITERATIONS; it++) {
+  // Rain-out per hop, so humidity is depleted per km the same on any grid.
+  const keep = new Float32Array(n);
+  for (let i = 0; i < n; i++) keep[i] = (1 - rain[i]) ** (1 / res);
+  for (let it = 0; it < MOISTURE_ITERATIONS * res; it++) {
     const nh = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       if (elev[i] < sea) {
@@ -297,14 +307,14 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
         const j = list[k];
         avg += H[j];
         const w = inflow[k];
-        acc += w * H[j] * (1 - rain[j]);
+        acc += w * H[j] * keep[j];
         wsum += w;
       }
       // Where the wind is calm, moisture spreads by mixing instead of advection.
       const mixed = avg / deg;
       const advected = wsum > 1e-3 ? acc / wsum : mixed;
       const calm = Math.max(0, 1 - wsum / 0.5);
-      nh[i] = (1 - calm) * (0.8 * advected + 0.2 * mixed) + calm * mixed * (1 - rain[i]);
+      nh[i] = (1 - calm) * (0.8 * advected + 0.2 * mixed) + calm * mixed * keep[i];
     }
     H = nh;
   }

@@ -1,7 +1,7 @@
 // The singular trigger event: plate fracture, canopy collapse, and the
 // "fountains of the deep" erupting subterranean water along the cracks.
 
-import { nearestCell } from '../core/icosphere.ts';
+import { nearestCell, gridScale } from '../core/icosphere.ts';
 import { Plate, syncPlateCells, type Vec3 } from '../core/plates.ts';
 import { mulberry32, deriveSeed, randomUnitVector } from '../core/random.ts';
 import { RockType, type SimParams } from '../core/types.ts';
@@ -12,11 +12,11 @@ import { createNoise } from './noise.ts';
 /** Angular speed (rad per tectonic time unit) of the fastest, most fractured plate. */
 export const BASE_ANGULAR_SPEED = 0.009;
 export const CANOPY_COLLAPSE_TICKS = 10;
-/** Hops over which crust shattering fades away from a crack. */
+/** Reference-grid hops over which crust shattering fades away from a crack (see gridScale). */
 export const FRACTURE_FALLOFF_HOPS = 4;
 /** Fraction of stored water a crack cell vents per tick (neighbors vent a gaussian share). */
 export const CRACK_DRAIN = 0.25;
-/** Fraction of stored water that migrates one cell toward the nearest crack per tick. */
+/** Fraction of stored water that migrates one cell toward the nearest crack per migration step (gridScale steps per tick). */
 export const PRESSURE_MIGRATION = 0.55;
 /** Metres of uplift per metre of water vented. */
 export const CRACK_EMISSION_RATE = 0.01;
@@ -105,7 +105,7 @@ export function triggerCatastrophe(state: WorldState, params: SimParams): Plate[
   for (let p = 0; p < count; p++) fracture[p] = maxF > 0 ? fracture[p] / maxF : 0;
   // Per cell: the plate's intensity, strongest along the cracks themselves.
   for (let i = 0; i < n; i++) {
-    state.fracture[i] = fracture[plateId[i]] * (0.4 + 0.6 * Math.exp(-crackHops[i] / FRACTURE_FALLOFF_HOPS));
+    state.fracture[i] = fracture[plateId[i]] * (0.4 + 0.6 * Math.exp(-crackHops[i] / (FRACTURE_FALLOFF_HOPS * gridScale(grid))));
   }
 
   const torque = new Float64Array(count * 3);
@@ -242,29 +242,33 @@ export function stepFountains(state: WorldState): number {
   // Hop distance to the nearest crack (plate boundary cell).
   const dist = crackDistances(state);
 
-  // Migration toward cracks.
+  // Migration toward cracks, one cell per step: a finer grid takes gridScale steps
+  // per tick so the water travels the same distance.
+  const res = gridScale(grid);
   const delta = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const p = press[i];
-    if (p <= 0 || dist[i] <= 0) continue;
-    let target = -1;
-    for (const j of grid.neighbors[i]) {
-      if (dist[j] === dist[i] - 1) { target = j; break; }
+  for (let step = 0; step < res; step++) {
+    delta.fill(0);
+    for (let i = 0; i < n; i++) {
+      const p = press[i];
+      if (p <= 0 || dist[i] <= 0) continue;
+      let target = -1;
+      for (const j of grid.neighbors[i]) {
+        if (dist[j] === dist[i] - 1) { target = j; break; }
+      }
+      if (target < 0) continue;
+      const m = p * PRESSURE_MIGRATION;
+      delta[i] -= m;
+      delta[target] += m;
     }
-    if (target < 0) continue;
-    const m = p * PRESSURE_MIGRATION;
-    delta[i] -= m;
-    delta[target] += m;
+    for (let i = 0; i < n; i++) press[i] = Math.max(0, press[i] + delta[i]);
   }
-  for (let i = 0; i < n; i++) press[i] = Math.max(0, press[i] + delta[i]);
 
-  // Venting: crack cells and their immediate neighbors (gaussian weight, radius 1).
-  const neighborShare = CRACK_DRAIN * Math.exp(-0.5);
+  // Venting: crack cells and those within one reference spacing (gaussian weight).
   let vented = 0;
   for (let i = 0; i < n; i++) {
     const d = dist[i];
-    if (d > 1 || press[i] <= 0) continue;
-    const frac = d === 0 ? CRACK_DRAIN : neighborShare;
+    if (d > res || press[i] <= 0) continue;
+    const frac = CRACK_DRAIN * Math.exp(-0.5 * (d / res) ** 2);
     const out = press[i] * frac;
     press[i] -= out;
     vented += out;

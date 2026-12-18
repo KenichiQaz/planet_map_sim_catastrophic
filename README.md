@@ -25,7 +25,7 @@ A water canopy collapses, the supercontinent fractures into plates, and fountain
 
 - **Physically motivated pipeline.** It simulates plate tectonics (every venting crack pushes the plates on both sides apart; all plates step together on one clock; plates that scrape past each other drag, slow and tear slivers off one another, the heavier plate more; the most shattered plates move fastest and their broken crust erodes fastest; arriving continents dock and build ranges; trenches up to ~9 km; squeezed plates buckle into basins and swells, and ranges bend foreland basins), lakes whose floods breach their rims and carve canyons, broad mountain belts that reach 5–7 km, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, wind-driven ocean gyres with coastal upwelling, mountains that block and dry the wind (rain shadows, föhn), and Whittaker biomes.
 - **Deterministic.** The same seed and parameters always produce the same planet.
-- **Fast.** A full ten-era run takes about 6–7 seconds on a 10,242-cell icosphere, inside a Web Worker, so the UI never blocks.
+- **Fast.** A full ten-era run takes about 40 seconds in Node (about a minute in the browser) on a 40,962-cell icosphere, inside a Web Worker, so the UI never blocks.
 - **Interactive globe.** WebGL2 renders the planet live every 5 ticks, so you watch continents drift. You can view it by elevation, biome, temperature, precipitation or plate.
 - **Keep the world going.** After a run you can add another era of deep time, or aim a meteor (small, large or cataclysmic) by clicking the globe. Impacts dig craters with rims and central peaks, throw out ejecta, trigger volcanism and cause an impact winter. Random strikes also happen during the eras.
 - **Map studio.** Preview the map before downloading it, in parchment, atlas, satellite or ink style, on an equirectangular, Mercator, Equal Earth, Mollweide or twin-hemisphere projection, with or without the title cartouche.
@@ -115,7 +115,7 @@ The pipeline is a pure TypeScript generator (`worker/pipeline.ts`). The Web Work
 
 The map export takes the final state and does the following:
 
-1. Upsamples it from the 10,242-cell simulation grid to a 163,842-cell grid.
+1. Upsamples it from the 40,962-cell simulation grid to a 163,842-cell grid.
 2. Projects it with the chosen projection.
 3. Draws the layers: biome colors with a domain-warped boundary, hillshade, contours (marching squares), hachures, rivers whose width grows with flow, coastlines and the style's finish.
 

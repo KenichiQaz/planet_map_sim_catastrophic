@@ -3,7 +3,8 @@
 // `eraPhase` (0..1, from ERA_CONFIG.erosionPhase) scales the water-driven rates:
 // low during rapid tectonics, full during river maturation.
 
-import { cellDistanceMeters, slopeAngle, VERTICAL_EXAGGERATION, RIVER_THRESHOLD } from './hydrology.ts';
+import { cellDistanceMeters, slopeAngle, VERTICAL_EXAGGERATION, riverThreshold } from './hydrology.ts';
+import { gridScale } from './icosphere.ts';
 import { RockType } from './types.ts';
 import type { WorldState } from './world.ts';
 
@@ -107,10 +108,11 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
   }
 
   if (eraPhase <= 0) return;
+  const res = gridScale(grid);
 
   // 3. Coastal erosion: waves wear down low, river-less coasts into gentle beaches.
   for (let i = 0; i < n; i++) {
-    if (Math.abs(elev[i] - sea) > COASTAL_BAND || acc[i] > RIVER_THRESHOLD * 0.1) continue;
+    if (Math.abs(elev[i] - sea) > COASTAL_BAND || acc[i] > riverThreshold(grid) * 0.1) continue;
     let coastal = false;
     for (let q = off[i], e = off[i + 1]; q < e; q++) if (elev[list[q]] < sea) { coastal = true; break; }
     if (coastal) elev[i] -= WAVE_EROSION_RATE * eraPhase * (1 + FRACTURE_ERODIBILITY * state.fracture[i]);
@@ -119,7 +121,9 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
   // 4. Soil creep: mass-conserving diffusion. Each land cell sheds material to its
   //    lower neighbors in proportion to the height difference; what one loses the
   //    others gain, so total rock is unchanged.
-  const creep = SOIL_CREEP * eraPhase;
+  // Pairwise diffusion: keeping the physical diffusivity on a finer grid takes
+  // gridScale² as much exchange per pair of cells.
+  const creep = SOIL_CREEP * eraPhase * res * res;
   delta.fill(0);
   for (let i = 0; i < n; i++) {
     if (elev[i] < sea) continue;
@@ -138,9 +142,9 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
 
 /** Chance per tick that a full-size lake breaches its outlet (scaled by eraPhase and size). */
 export const BREACH_CHANCE = 0.04;
-/** Lake volume (metre·cells) at which the breach chance is full. */
+/** Lake volume (metre·cells on the reference grid; see gridScale) at which the breach chance is full. */
 export const BREACH_VOLUME = 20000;
-/** Cells downstream of the outlet that a breach flood cuts into a canyon. */
+/** Reference-grid cells downstream of the outlet that a breach flood cuts into a canyon. */
 export const CANYON_CELLS = 4;
 
 /**
@@ -152,6 +156,7 @@ export const CANYON_CELLS = 4;
  */
 export function stepLakeOutlets(state: WorldState, eraPhase: number, rng: () => number): number {
   const n = state.grid.cellCount;
+  const res = gridScale(state.grid);
   const elev = state.elevation;
   const sea = state.seaLevel;
   const water = state.waterDepth;
@@ -174,12 +179,12 @@ export function stepLakeOutlets(state: WorldState, eraPhase: number, rng: () => 
   }
   let breaches = 0;
   for (const [r, v] of volume) {
-    if (rng() >= BREACH_CHANCE * eraPhase * Math.min(1, v / BREACH_VOLUME)) continue;
+    if (rng() >= BREACH_CHANCE * eraPhase * Math.min(1, v / (BREACH_VOLUME * res * res))) continue;
     breaches++;
     // Flood: cut the rim and a short canyon below it.
     let c = r;
     let carried = 0;
-    for (let k = 0; k < CANYON_CELLS && c >= 0 && elev[c] >= sea; k++) {
+    for (let k = 0; k < CANYON_CELLS * res && c >= 0 && elev[c] >= sea; k++) {
       const d = flowDir[c];
       if (d < 0) break;
       const base = Math.max(elev[d], sea);

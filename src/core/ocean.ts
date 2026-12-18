@@ -14,7 +14,7 @@
 //    water are milder and moister, and coasts beside cold currents cool and dry.
 
 import type { WorldState } from './world.ts';
-import type { IcoGrid } from './icosphere.ts';
+import { gridScale, type IcoGrid } from './icosphere.ts';
 
 /** Fraction of each SST step that relaxes to the local equilibrium (vs. advected water). */
 export const SST_RELAXATION = 0.04;
@@ -123,8 +123,10 @@ export function computeCurrents(state: WorldState): Currents {
     cur[i * 3 + 1] = u * b[1] + v * b[4];
     cur[i * 3 + 2] = u * b[2] + v * b[5];
   }
-  // Smooth into coherent streams (ocean neighbours only).
-  for (let pass = 0; pass < 2; pass++) {
+  // Smooth into coherent streams (ocean neighbours only); gridScale² passes keep the
+  // same physical smoothing on a finer grid.
+  const res = gridScale(grid);
+  for (let pass = 0; pass < 2 * res * res; pass++) {
     const next = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       if (elev[i] >= sea) continue;
@@ -205,10 +207,14 @@ export function stepOcean(state: WorldState, equilibrium: Float32Array): OceanSt
   for (let i = 0; i < n; i++) target[i] = equilibrium[i] - UPWELLING_COOLING * upwelling[i];
 
   let sst = sstCache.get(state);
-  let steps = SST_STEPS;
+  // Steps advect one hop each: a finer grid takes gridScale times as many, each
+  // relaxing proportionally less, so water travels and relaxes over the same km.
+  const res = gridScale(grid);
+  const relax = 1 - (1 - SST_RELAXATION) ** (1 / res);
+  let steps = SST_STEPS * res;
   if (!sst || sst.length !== n) {
     sst = Float32Array.from(target);
-    steps = SST_COLD_START_STEPS;
+    steps = SST_COLD_START_STEPS * res;
   }
   // Upstream weights: how strongly neighbour j's water flows toward cell i
   // (land neighbours contribute nothing: their current is zero).
@@ -226,7 +232,7 @@ export function stepOcean(state: WorldState, equilibrium: Float32Array): OceanSt
         acc += wk * sst[list[k]];
         ws += wk;
       }
-      next[i] = SST_RELAXATION * target[i] + (1 - SST_RELAXATION) * (acc / ws);
+      next[i] = relax * target[i] + (1 - relax) * (acc / ws);
     }
     const t = sst; sst = next; next = t;
   }
@@ -249,7 +255,8 @@ export function stepOcean(state: WorldState, equilibrium: Float32Array): OceanSt
     wind[i * 3 + 2] = u * b[2] + v * b[5];
   }
   inflowWeights(grid, wind, w);
-  for (let s = 0; s < INLAND_STEPS; s++) {
+  const carry = INLAND_CARRY ** (1 / res);
+  for (let s = 0; s < INLAND_STEPS * res; s++) {
     const nextA = Float32Array.from(anomaly);
     for (let i = 0; i < n; i++) {
       if (elev[i] < sea) continue;
@@ -258,7 +265,7 @@ export function stepOcean(state: WorldState, equilibrium: Float32Array): OceanSt
         acc += w[k] * anomaly[list[k]];
         ws += w[k];
       }
-      nextA[i] = ws > 1e-3 ? (INLAND_CARRY * acc) / ws : 0;
+      nextA[i] = ws > 1e-3 ? (carry * acc) / ws : 0;
     }
     anomaly = nextA;
   }

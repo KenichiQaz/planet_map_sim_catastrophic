@@ -3,7 +3,7 @@ import { generateWorld } from '../src/generation/index.ts';
 import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
 import { stepTectonics } from '../src/core/plates.ts';
 import { stepVolcanism, HOTSPOT_MAX_ELEVATION } from '../src/core/volcanism.ts';
-import { cellsWithinHops, nearestCell } from '../src/core/icosphere.ts';
+import { cellsWithinHops, nearestCell, gridScale } from '../src/core/icosphere.ts';
 import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
 
 function volcanicWorld(seed: number) {
@@ -40,7 +40,8 @@ function volcanicWorld(seed: number) {
   const hs = s.hotspots;
   for (let h = 0; h < hs.length; h += 3) {
     const c = nearestCell(s.grid, hs[h], hs[h + 1], hs[h + 2]);
-    cellsWithinHops(s.grid, c, 6, near);
+    // Six reference cells around the plume (gridScale converts to this grid).
+    cellsWithinHops(s.grid, c, 6 * gridScale(s.grid), near);
     if (s.rockType[c] !== RockType.Oceanic) {
       continental++;
       // A thermal dome stands over the plume (it subsides once the crust moves on).
@@ -61,7 +62,7 @@ function volcanicWorld(seed: number) {
     if (near.some((j) => s.rockType[j] !== RockType.Oceanic)) continue;
     oceanic++;
     const raised = near.filter((j) => s.rockType[j] === RockType.Oceanic && s.elevation[j] > -1500).length;
-    if (raised >= 3) chains++;
+    if (raised >= 3 * gridScale(s.grid)) chains++;
   }
   return { eruptions, arcPeaks, chains, oceanic, domes, continental, hotspots: hs.length / 3 };
 }

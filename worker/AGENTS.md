@@ -32,5 +32,5 @@ Deviations from the original plan (with reasons):
     so speed and erosion change in smaller steps; same 420 ticks. The post-canopy climate
     shock covers the first SHOCK_ERAS (3) eras = the same first 110 ticks (atmosphere.ts)
   - Extra message types: preview, done, error; progress carries EraStats
-Verification: npm test (step10) — one progress yield per era, all finite, < 60 s (≈4–5 s measured);
+Verification: npm test (step10) — one progress yield per era, all finite, < 60 s (≈30–40 s measured at level 6);
   "review: slider extremes" — every slider extreme ends with 20–70% land

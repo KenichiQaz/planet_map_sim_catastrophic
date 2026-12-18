@@ -5,7 +5,12 @@ Local contracts:
   - IcoGrid is the only grid type; expose subdivide(level: number) => IcoGrid (memoized)
   - WorldCell data is TypedArray-backed for cache efficiency (no object arrays): one
     Float32Array per attribute in CELL_ATTRIBUTES (world.ts), all transferable
-  - Level 5 = 10,242 cells (simulation), level 7 = 163,842 cells (export)
+  - SIM_GRID_LEVEL 6 = 40,962 cells (~110 km; simulation), level 7 = 163,842 cells (export)
+  - Engine constants are tuned on REFERENCE_GRID_LEVEL 5 (10,242 cells, ~220 km).
+    gridScale(grid) = 2^(level − 5) converts them so a finer grid keeps the same physical
+    scale: lengths in hops ×res, per-hop falloffs ^(1/res), cell-count thresholds and
+    volumes ×res², per-step events ÷res, diffusion passes ×res², reliefs per reference
+    spacing (relief per hop ×res). Any new hop/cell constant must go through gridScale
   - neighbors array: each cell index maps to 5 or 6 neighbor indices
   - Subdivision is append-only: level-k vertices are the first N_k vertices of level k+1, and
     midParents records each new vertex's edge endpoints (used for upsampling)
@@ -95,7 +100,8 @@ Deviations from the original plan (with reasons):
   - flowDir: ocean cells are -1; coastal land cells point at their ocean neighbor so rivers
     can be drawn to the coast. River incision + sediment transport live in erosion.ts only
   - RIVER_THRESHOLD = 5 precipitation-weighted cells (~10 upstream cells): post-catastrophe
-    continents are too narrow at level 5 for the plan's ~50
+    continents are too narrow on the reference grid for the plan's ~50 (riverThreshold(grid)
+    scales it by gridScale²)
   - Mantle hydration (not in the plan): from the climate-lock era on, if the sea would leave
     less than MIN_LAND_FRACTION (25%) dry, 3% of the excess water per tick returns to the
     mantle. Without it, slow plates or extra water left all-ocean planets (0.3–8% land)

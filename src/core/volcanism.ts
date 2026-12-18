@@ -2,7 +2,7 @@
 // (fixed in the mantle frame, so moving plates drag island chains away), and
 // rift volcanism that maintains mid-ocean ridges.
 
-import { cellsWithinHops, nearestCell } from './icosphere.ts';
+import { cellsWithinHops, nearestCell, gridScale } from './icosphere.ts';
 import type { BoundaryMap } from './plates.ts';
 import { randomUnitVector, type Rng } from './random.ts';
 import { BoundaryType, RockType } from './types.ts';
@@ -13,9 +13,10 @@ export const MAGMA_DECAY = 0.995;
 export const ERUPTION_THRESHOLD = 1.0;
 export const ERUPTION_SCALE = 300; // metres per unit of magma pressure
 export const ERUPTION_MAX = 500;
-export const ERUPTION_SIGMA = 1.0; // in grid spacings
-export const ERUPTION_RADIUS = 3; // hops
-export const TEPHRA_RADIUS = 5; // hops
+// Eruption footprint, in reference-grid spacings (~220 km; see gridScale).
+export const ERUPTION_SIGMA = 1.0;
+export const ERUPTION_RADIUS = 3;
+export const TEPHRA_RADIUS = 5;
 export const TEPHRA_FRACTION = 0.03; // metres of tephra per metre of eruption, at the vent
 export const HOTSPOT_RATE = 150; // metres per tick at the plume centre
 export const HOTSPOT_MAX_ELEVATION = 2200;
@@ -78,7 +79,8 @@ export function erupt(state: WorldState, i: number): number {
   const magnitude = Math.min(ERUPTION_MAX, state.magmaPressure[i] * ERUPTION_SCALE);
   state.magmaPressure[i] = 0;
   const cells: number[] = [];
-  cellsWithinHops(grid, i, Math.max(ERUPTION_RADIUS, TEPHRA_RADIUS), cells);
+  const res = gridScale(grid);
+  cellsWithinHops(grid, i, Math.ceil(Math.max(ERUPTION_RADIUS, TEPHRA_RADIUS) * res), cells);
   const wind = new Float64Array(3);
   windAt(state, i, wind);
   const hasWind = wind[0] !== 0 || wind[1] !== 0 || wind[2] !== 0;
@@ -87,7 +89,7 @@ export function erupt(state: WorldState, i: number): number {
   for (const j of cells) {
     const jx = pos[j * 3], jy = pos[j * 3 + 1], jz = pos[j * 3 + 2];
     const ang = Math.acos(Math.min(1, sx * jx + sy * jy + sz * jz));
-    const d = ang / grid.spacing;
+    const d = ang / (grid.spacing * res); // reference spacings
     if (d <= ERUPTION_RADIUS + 0.5) {
       state.elevation[j] += magnitude * Math.exp(-(d * d) / (2 * ERUPTION_SIGMA * ERUPTION_SIGMA));
     }
@@ -111,11 +113,13 @@ export function stepVolcanism(state: WorldState, boundaries: BoundaryMap, dt: nu
   const n = grid.cellCount;
   const magma = state.magmaPressure;
   const elev = state.elevation;
+  const res = gridScale(grid);
 
   // 1. Magma accumulation at overriding convergent margins; slow decay elsewhere.
   for (let i = 0; i < n; i++) {
     if (boundaries.type[i] === BoundaryType.Convergent && boundaries.overriding[i]) {
-      magma[i] += MAGMA_RATE * dt * (0.5 + Math.min(1.5, boundaries.convergence[i] * 5));
+      // A finer grid has gridScale times as many margin cells per km of arc.
+      magma[i] += (MAGMA_RATE / res) * dt * (0.5 + Math.min(1.5, boundaries.convergence[i] * 5));
     } else {
       magma[i] *= MAGMA_DECAY;
     }
@@ -144,11 +148,14 @@ export function stepVolcanism(state: WorldState, boundaries: BoundaryMap, dt: nu
     else state.edifice[j] += amount;
   };
   const hs = state.hotspots;
+  const ring: number[] = [];
   for (let h = 0; h < hs.length; h += 3) {
     const c = nearestCell(grid, hs[h], hs[h + 1], hs[h + 2], 0);
     if (elev[c] < HOTSPOT_MAX_ELEVATION) raise(c, HOTSPOT_RATE);
-    for (const j of grid.neighbors[c]) {
-      if (elev[j] < HOTSPOT_MAX_ELEVATION * 0.6) raise(j, HOTSPOT_RATE * 0.35);
+    // The plume's flank: one reference spacing around the centre.
+    cellsWithinHops(grid, c, res, ring);
+    for (const j of ring) {
+      if (j !== c && elev[j] < HOTSPOT_MAX_ELEVATION * 0.6) raise(j, HOTSPOT_RATE * 0.35);
     }
   }
 

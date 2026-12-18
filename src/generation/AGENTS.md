@@ -13,7 +13,7 @@ Files:
   canopy.ts          initCanopy: 22 °C everywhere, pressure 1.3, humidity 0.85
   catastrophe.ts     triggerCatastrophe(state, params) => Plate[], stepCanopyCollapse(state, tick),
                      stepFountains(state) => vented volume
-  index.ts           generateWorld(params): subdivide(5) -> createWorldState ->
+  index.ts           generateWorld(params): subdivide(SIM_GRID_LEVEL) -> createWorldState ->
                      buildSupercontinent -> initCanopy -> createHotspots
 Water budget (metres of global-equivalent layer): initial ocean ~60, canopy
 canopyWaterMass × 4000 (600 at default), subsurface 1500 × subSurfaceWaterMultiplier.
