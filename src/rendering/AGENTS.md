@@ -4,7 +4,7 @@ generation/noise.ts (parchment + detail noise).
 Local contracts:
   - GlobeRenderer.update(state, mode?) re-uploads the color buffer only (bufferSubData);
     geometry never rebuilds at runtime
-  - exportMap(state, opts?) returns Promise<HTMLCanvasElement> at 2048x1024
+  - exportMap(state, opts?) returns Promise<HTMLCanvasElement> at 4096x2048 (MAP_WIDTH x MAP_HEIGHT); stroke widths, hachure spacing and parchment grain scale with width / 2048
   - Shaders are embedded as template literal strings in shaders.ts; no external .glsl files
   - raster.ts and contours.ts are DOM-free (tested in Node); map2d.ts owns all Canvas work
 Files:

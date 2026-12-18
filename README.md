@@ -2,7 +2,7 @@
 
 A browser planet simulator that breaks a world apart and exports what is left as a fantasy map.
 
-A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. The result is exported as a 2048×1024 parchment-style map.
+A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. The result is exported as a 4096×2048 parchment-style map.
 
 **[▶ Try it in your browser](https://kenichiqaz.github.io/planet_map_sim_catastrophic/)**: no install needed.
 

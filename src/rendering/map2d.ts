@@ -11,8 +11,10 @@ import { MAP_BIOME_COLORS, hex, lerpRGB, type RGB } from './colors.ts';
 import { marchingSquares, downsample } from './contours.ts';
 import { upsample, rasterize, projectXYZ, type MapRaster } from './raster.ts';
 
-export const MAP_WIDTH = 2048;
-export const MAP_HEIGHT = 1024;
+export const MAP_WIDTH = 4096;
+export const MAP_HEIGHT = 2048;
+/** Width the line weights and textures were designed at; other sizes scale from it. */
+const DESIGN_WIDTH = 2048;
 export const CONTOUR_INTERVAL = 200;
 /** Vertical exaggeration for map hillshade and hachure slopes. */
 export const MAP_RELIEF_EXAGGERATION = 40;
@@ -53,6 +55,7 @@ function gradientAt(r: MapRaster, px: number, py: number): { gx: number; gy: num
 export async function exportMap(state: WorldState, opts: ExportOptions = {}): Promise<HTMLCanvasElement> {
   const W = opts.width ?? MAP_WIDTH;
   const H = opts.height ?? MAP_HEIGHT;
+  const S = W / DESIGN_WIDTH; // pixel scale for strokes and textures
   const stage = async (s: string) => {
     opts.onStage?.(s);
     await nextFrame();
@@ -114,15 +117,16 @@ export async function exportMap(state: WorldState, opts: ExportOptions = {}): Pr
   await stage('Drawing contours');
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  const half = downsample(E, W, H, 2);
+  const cf = Math.max(1, Math.round(2 * S)); // contour sampling step, in pixels
+  const half = downsample(E, W, H, cf);
   for (const [depth, alpha] of [[180, 0.35], [600, 0.2]] as const) {
     ctx.beginPath();
-    marchingSquares(half.data, half.w, half.h, sea - depth, 2, (a, b, c2, d) => {
+    marchingSquares(half.data, half.w, half.h, sea - depth, cf, (a, b, c2, d) => {
       ctx.moveTo(a, b);
       ctx.lineTo(c2, d);
     });
     ctx.strokeStyle = `rgba(26, 58, 92, ${alpha})`;
-    ctx.lineWidth = 0.7;
+    ctx.lineWidth = 0.7 * S;
     ctx.stroke();
   }
 
@@ -130,12 +134,12 @@ export async function exportMap(state: WorldState, opts: ExportOptions = {}): Pr
   let maxE = -Infinity;
   for (let i = 0; i < half.data.length; i++) maxE = Math.max(maxE, half.data[i]);
   ctx.strokeStyle = '#5a4030';
-  ctx.lineWidth = 0.5;
+  ctx.lineWidth = 0.5 * S;
   for (let lvl = sea + CONTOUR_INTERVAL; lvl < maxE; lvl += CONTOUR_INTERVAL) {
     const major = Math.round((lvl - sea) / CONTOUR_INTERVAL) % 5 === 0;
     ctx.globalAlpha = major ? 0.55 : 0.3;
     ctx.beginPath();
-    marchingSquares(half.data, half.w, half.h, lvl, 2, (a, b, c2, d) => {
+    marchingSquares(half.data, half.w, half.h, lvl, cf, (a, b, c2, d) => {
       ctx.moveTo(a, b);
       ctx.lineTo(c2, d);
     });
@@ -145,7 +149,7 @@ export async function exportMap(state: WorldState, opts: ExportOptions = {}): Pr
 
   // Layer 5: rivers along the simulation's flow graph.
   await stage('Tracing rivers');
-  drawRivers(ctx, state, W, H);
+  drawRivers(ctx, state, W, H, S);
 
   // Layer 6: coastline at full resolution.
   await stage('Inking coastline');
@@ -155,22 +159,22 @@ export async function exportMap(state: WorldState, opts: ExportOptions = {}): Pr
     ctx.lineTo(c2, d);
   });
   ctx.strokeStyle = '#2a1a0a';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.5 * S;
   ctx.stroke();
 
   // Layer 7: hachures.
   await stage('Hachuring mountains');
-  drawHachures(ctx, r, state.seed);
+  drawHachures(ctx, r, state.seed, S);
 
   // Layer 8: parchment.
   await stage('Ageing parchment');
-  drawParchment(ctx, W, H, state.seed);
-  drawFrame(ctx, W, H, opts.title ?? `Planet ${state.seed}`);
+  drawParchment(ctx, W, H, state.seed, S);
+  drawFrame(ctx, W, H, opts.title ?? `Planet ${state.seed}`, S);
   await stage('Done');
   return canvas;
 }
 
-function drawRivers(ctx: CanvasRenderingContext2D, state: WorldState, W: number, H: number): void {
+function drawRivers(ctx: CanvasRenderingContext2D, state: WorldState, W: number, H: number, S: number): void {
   const grid = state.grid;
   const n = grid.cellCount;
   const p = grid.positions;
@@ -216,7 +220,7 @@ function drawRivers(ctx: CanvasRenderingContext2D, state: WorldState, W: number,
       const [cx, cy] = pts[k];
       const [x1, y1] = k === pts.length - 2 ? pts[k + 1] : [(pts[k][0] + pts[k + 1][0]) / 2, (pts[k][1] + pts[k + 1][1]) / 2];
       if (Math.abs(x1 - x0) > W / 2 || Math.abs(cx - x0) > W / 2) continue; // antimeridian
-      ctx.lineWidth = Math.min(3, Math.max(0.9, Math.log(acc[k]) * 0.3));
+      ctx.lineWidth = S * Math.min(3, Math.max(0.9, Math.log(acc[k]) * 0.3));
       ctx.beginPath();
       if (k === 0) {
         ctx.moveTo(x0, y0);
@@ -231,11 +235,11 @@ function drawRivers(ctx: CanvasRenderingContext2D, state: WorldState, W: number,
   }
 }
 
-function drawHachures(ctx: CanvasRenderingContext2D, r: MapRaster, seed: number): void {
+function drawHachures(ctx: CanvasRenderingContext2D, r: MapRaster, seed: number, S: number): void {
   const { width: W, height: H, elevation: E, seaLevel: sea } = r;
   const rng = mulberry32(deriveSeed(seed, 91));
   const minSlope = (HACHURE_MIN_SLOPE_DEG * Math.PI) / 180;
-  const step = 4;
+  const step = Math.max(1, Math.round(4 * S));
   ctx.strokeStyle = '#3a2a1a';
   ctx.lineCap = 'round';
   ctx.beginPath();
@@ -252,7 +256,7 @@ function drawHachures(ctx: CanvasRenderingContext2D, r: MapRaster, seed: number)
       // Density proportional to elevation.
       if (rng() > Math.min(1, 0.3 + h / 1800)) continue;
       // Stroke along the fall line (downslope), longer on steeper ground.
-      const len = 3 + 7 * Math.min(1, (slope - minSlope) / (Math.PI / 4));
+      const len = S * (3 + 7 * Math.min(1, (slope - minSlope) / (Math.PI / 4)));
       // Downslope in image coordinates (x east, y south) is -(gx, gy).
       const dx = -gx / g;
       const dy = -gy / g;
@@ -260,13 +264,13 @@ function drawHachures(ctx: CanvasRenderingContext2D, r: MapRaster, seed: number)
       ctx.lineTo(sx + dx * len, sy + dy * len);
     }
   }
-  ctx.lineWidth = 0.9;
+  ctx.lineWidth = 0.9 * S;
   ctx.globalAlpha = 0.8;
   ctx.stroke();
   ctx.globalAlpha = 1;
 }
 
-function drawParchment(ctx: CanvasRenderingContext2D, W: number, H: number, seed: number): void {
+function drawParchment(ctx: CanvasRenderingContext2D, W: number, H: number, seed: number, S: number): void {
   const tw = Math.ceil(W / 4);
   const th = Math.ceil(H / 4);
   const tex = document.createElement('canvas');
@@ -279,8 +283,8 @@ function drawParchment(ctx: CanvasRenderingContext2D, W: number, H: number, seed
   const dark = hex('#b89466');
   for (let y = 0; y < th; y++) {
     for (let x = 0; x < tw; x++) {
-      const n1 = noise.fbm(x / 90, y / 90, 0.5, 4);
-      const n2 = noise.noise3(x / 6, y / 6, 3.1);
+      const n1 = noise.fbm(x / (90 * S), y / (90 * S), 0.5, 4);
+      const n2 = noise.noise3(x / (6 * S), y / (6 * S), 3.1);
       const t = Math.max(0, Math.min(1, 0.45 + 0.45 * n1 + 0.08 * n2));
       const c = lerpRGB(light, dark, t);
       const i = (y * tw + x) * 4;
@@ -306,12 +310,12 @@ function drawParchment(ctx: CanvasRenderingContext2D, W: number, H: number, seed
   ctx.restore();
 }
 
-function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, title: string): void {
+function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, title: string, S: number): void {
   ctx.save();
   // Faint graticule every 30°.
   ctx.strokeStyle = 'rgba(60, 40, 20, 0.18)';
-  ctx.lineWidth = 0.6;
-  ctx.setLineDash([4, 6]);
+  ctx.lineWidth = 0.6 * S;
+  ctx.setLineDash([4 * S, 6 * S]);
   ctx.beginPath();
   for (let lon = 30; lon < 360; lon += 30) {
     const x = (lon / 360) * W;
@@ -327,26 +331,26 @@ function drawFrame(ctx: CanvasRenderingContext2D, W: number, H: number, title: s
   ctx.setLineDash([]);
   // Double border.
   ctx.strokeStyle = '#2a1a0a';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, W - 6, H - 6);
-  ctx.lineWidth = 1.2;
-  ctx.strokeRect(12, 12, W - 24, H - 24);
+  ctx.lineWidth = 6 * S;
+  ctx.strokeRect(3 * S, 3 * S, W - 6 * S, H - 6 * S);
+  ctx.lineWidth = 1.2 * S;
+  ctx.strokeRect(12 * S, 12 * S, W - 24 * S, H - 24 * S);
   // Title cartouche.
   const fontSize = Math.round(H * 0.034);
   ctx.font = `italic ${fontSize}px "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif`;
   const tw = ctx.measureText(title).width;
   const bw = tw + fontSize * 2;
   const bh = fontSize * 1.9;
-  const bx = 34;
-  const by = H - bh - 34;
+  const bx = 34 * S;
+  const by = H - bh - 34 * S;
   ctx.fillStyle = 'rgba(244, 228, 190, 0.92)';
   ctx.strokeStyle = '#2a1a0a';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.5 * S;
   ctx.fillRect(bx, by, bw, bh);
   ctx.strokeRect(bx, by, bw, bh);
-  ctx.strokeRect(bx + 4, by + 4, bw - 8, bh - 8);
+  ctx.strokeRect(bx + 4 * S, by + 4 * S, bw - 8 * S, bh - 8 * S);
   ctx.fillStyle = '#2a1a0a';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, bx + fontSize, by + bh / 2 + 1);
+  ctx.fillText(title, bx + fontSize, by + bh / 2 + S);
   ctx.restore();
 }
