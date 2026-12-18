@@ -46,8 +46,13 @@ function volcanicWorld(seed: number) {
       // A thermal dome stands over the plume (it subsides once the crust moves on).
       // Smaller over fast plates: crust spends only a few ticks over the plume.
       const dome = Math.max(s.swell[c], ...s.grid.neighbors[c].map((j) => s.swell[j]));
-      // Under a range already above the plume's reach there is nothing to dome.
-      if (s.elevation[c] - s.swell[c] > HOTSPOT_MAX_ELEVATION) { continental--; continue; }
+      // Under a range already above the plume's reach there is nothing to dome, and
+      // a plume that has just come out from under one (a neighbour is range crust)
+      // has had no time to.
+      const base = (j: number) => s.elevation[j] - s.swell[j];
+      if ([c, ...s.grid.neighbors[c]].some((j) => base(j) > HOTSPOT_MAX_ELEVATION)) {
+        if (dome <= 300) { continental--; continue; }
+      }
       if (dome > 300) domes++;
       continue;
     }

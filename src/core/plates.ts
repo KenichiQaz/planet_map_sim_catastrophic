@@ -57,6 +57,8 @@ export interface BoundaryMap {
   collision: Uint8Array;
   /** 1 if the cell was created as fresh crust this tick. */
   newCrust: Uint8Array;
+  /** Sliding share of the boundary motion (0..1) where plates scrape past each other, else 0. */
+  friction: Float32Array;
 }
 
 // Tunables (metres, per cell of convergence unless noted).
@@ -93,6 +95,28 @@ export const FRICTION_END = 0.02;
 export const FRICTION_RAMP_YEARS = 400;
 const CONVERGENT_DOT = -0.2;
 const DIVERGENT_DOT = 0.2;
+/** Boundaries whose approach is under this share of the relative motion scrape (feel friction). */
+export const FRICTION_DOT = 0.5;
+/**
+ * Scraping friction. Plate mass is its area with continental cells counted
+ * CONTINENTAL_MASS times (thicker lithosphere); at a scraping boundary each plate is
+ * moved by the other in proportion to the other's share of their combined mass, so
+ * the heavier plate affects the lighter one more.
+ *  - Drag: crust within DRAG_REACH cells of the fault is carried along by the other
+ *    plate, up to DRAG_COUPLING of its motion at the fault, fading by DRAG_FALLOFF
+ *    per cell (shear zone: features crossing the fault bend).
+ *  - Slivers: on a plate step, a scraping cell of the lighter plate is torn off and
+ *    carried away by the heavier one with chance SLIVER_RATE × sliding share × mass
+ *    contrast (terrane transfer), which keeps the fault from planing itself straight.
+ *  - Momentum: the two plates' Euler vectors pull together by MOMENTUM_COUPLING per
+ *    scraping cell per tectonic time unit, conserving mass-weighted rotation.
+ */
+export const CONTINENTAL_MASS = 2;
+export const DRAG_COUPLING = 0.7;
+export const DRAG_REACH = 3;
+export const DRAG_FALLOFF = 0.6;
+export const SLIVER_RATE = 0.015;
+export const MOMENTUM_COUPLING = 1e-4;
 
 export function createBoundaryMap(n: number): BoundaryMap {
   return {
@@ -103,6 +127,7 @@ export function createBoundaryMap(n: number): BoundaryMap {
     subducting: new Uint8Array(n),
     collision: new Uint8Array(n),
     newCrust: new Uint8Array(n),
+    friction: new Float32Array(n),
   };
 }
 
@@ -141,7 +166,7 @@ function isBuoyant(rock: number): boolean {
 export function stepTectonics(state: WorldState, plates: Plate[], dt: number): BoundaryMap {
   const grid = state.grid;
   const n = grid.cellCount;
-  const bmap = createBoundaryMap(n);
+  let bmap = createBoundaryMap(n);
 
   // 1. Velocity damping: friction rises as the planet ages.
   const ramp = Math.min(1, state.simulationYear / FRICTION_RAMP_YEARS);
@@ -155,6 +180,8 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
   }
 
   const rank = overridingRank(state, plates.length);
+  const mass = plateMasses(state, plates.length);
+  let moved = false;
 
   // 2. Discrete plate steps on one shared clock. All plates step together, on the
   //    tick the fastest plate has gathered a full step; a slower plate joins a step
@@ -181,13 +208,24 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       anyMove = true;
     }
     if (anyMove) {
-      advect(state, inverse, rank, plates, bmap);
+      advect(state, inverse, rank, plates, bmap, dragField(state, plates, mass));
       syncPlateCells(state, plates);
+      moved = true;
     }
   }
 
   // 3. Boundary classification from relative velocity.
   classifyBoundaries(state, plates, rank, dt, bmap);
+  if (moved && tearSlivers(state, mass, bmap)) {
+    // Slivers changed hands: classify the new boundary instead.
+    // (newCrust comes from the step itself, so it carries over.)
+    syncPlateCells(state, plates);
+    const newCrust = bmap.newCrust;
+    bmap = createBoundaryMap(n);
+    bmap.newCrust.set(newCrust);
+    classifyBoundaries(state, plates, rank, dt, bmap);
+  }
+  if (dt > 0) exchangeMomentum(state, plates, mass, bmap, dt);
 
   // 4. Boundary processes.
   const elev = state.elevation;
@@ -330,7 +368,135 @@ function gapFiller(state: WorldState, plates: Plate[], i: number): number {
   return fill;
 }
 
-function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float64Array, plates: Plate[], bmap: BoundaryMap): void {
+/** Plate masses: cells, continental ones counted CONTINENTAL_MASS times. */
+function plateMasses(state: WorldState, nPlates: number): Float64Array {
+  const mass = new Float64Array(nPlates);
+  for (let i = 0; i < state.grid.cellCount; i++) {
+    mass[state.plateId[i]] += isBuoyant(state.rockType[i]) ? CONTINENTAL_MASS : 1;
+  }
+  return mass;
+}
+
+/** Share of the pair's mass that belongs to `other`: how strongly it moves `self`. */
+function pull(mass: Float64Array, self: number, other: number): number {
+  const total = mass[self] + mass[other];
+  return total > 0 ? mass[other] / total : 0.5;
+}
+
+interface DragField {
+  /** Fraction of the partner plate's motion this cell's crust follows (0 = rigid). */
+  weight: Float32Array;
+  /** The plate across the scraping boundary that drags this cell, or -1. */
+  partner: Int32Array;
+  /**
+   * Per plate pair (self × P + partner), this step's threshold: a cell whose weight
+   * exceeds it follows the partner for the whole step, otherwise it stays rigid.
+   * A grid only moves crust by whole cells (a fractional pull rounds back to the
+   * cell itself and locked the fault), so drag is applied in whole steps, as often
+   * as the weight says. One threshold per pair keeps the shear zone coherent: the
+   * cells nearest the fault slip most often, those further in less.
+   */
+  threshold: Float64Array;
+}
+
+/**
+ * Shear zones along scraping boundaries, from the current (pre-step) geometry: a
+ * cell on the fault follows DRAG_COUPLING × sliding share × the other plate's mass
+ * share of the other plate's motion, fading by DRAG_FALLOFF per cell inland.
+ */
+function dragField(state: WorldState, plates: Plate[], mass: Float64Array): DragField {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const plate = state.plateId;
+  const off = grid.nbrOffsets;
+  const list = grid.nbrList;
+  let weight = new Float32Array(n);
+  let partner = new Int32Array(n).fill(-1);
+  const f: Frame = new Float64Array(5);
+  for (let i = 0; i < n; i++) {
+    if (!boundaryFrame(state, plates, i, f) || f[2] <= 1e-12) continue;
+    const share = slidingShare(f[3]);
+    if (share <= 0) continue;
+    weight[i] = DRAG_COUPLING * share * pull(mass, plate[i], f[0]);
+    partner[i] = f[0];
+  }
+  for (let pass = 0; pass < DRAG_REACH; pass++) {
+    const nw = weight.slice();
+    const np = partner.slice();
+    for (let i = 0; i < n; i++) {
+      for (let k = off[i], e = off[i + 1]; k < e; k++) {
+        const j = list[k];
+        if (plate[j] !== plate[i] || partner[j] < 0) continue;
+        const w = weight[j] * DRAG_FALLOFF;
+        if (w > nw[i]) { nw[i] = w; np[i] = partner[j]; }
+      }
+    }
+    weight = nw;
+    partner = np;
+  }
+  const P = plates.length;
+  const threshold = new Float64Array(P * P);
+  const rng = mulberry32(deriveSeed(deriveSeed(state.seed, 7300), state.simulationYear));
+  for (let k = 0; k < threshold.length; k++) threshold[k] = rng();
+  return { weight, partner, threshold };
+}
+
+/**
+ * Terrane transfer: the heavier plate tears scraping cells off the lighter one and
+ * carries them away (crust and all). Seeded per tick. Returns the number torn off.
+ */
+function tearSlivers(state: WorldState, mass: Float64Array, bmap: BoundaryMap): number {
+  const plate = state.plateId;
+  const rng = mulberry32(deriveSeed(deriveSeed(state.seed, 7100), state.simulationYear));
+  const torn: number[] = [];
+  for (let i = 0; i < state.grid.cellCount; i++) {
+    const share = bmap.friction[i];
+    if (share <= 0) continue;
+    const p = plate[i];
+    const q = bmap.other[i];
+    const contrast = pull(mass, p, q) - pull(mass, q, p); // > 0: q is heavier
+    if (contrast <= 0) continue;
+    if (rng() < SLIVER_RATE * share * contrast) torn.push(i, q);
+  }
+  for (let k = 0; k < torn.length; k += 2) plate[torn[k]] = torn[k + 1];
+  return torn.length / 2;
+}
+
+/**
+ * Friction between scraping plates pulls their motions together, conserving
+ * mass-weighted rotation: the lighter plate's velocity changes more.
+ */
+function exchangeMomentum(state: WorldState, plates: Plate[], mass: Float64Array, bmap: BoundaryMap, dt: number): void {
+  const P = plates.length;
+  const plate = state.plateId;
+  // Scraping contact per pair, counted from both sides (each side's cells half).
+  const contact = new Float64Array(P * P);
+  for (let i = 0; i < bmap.friction.length; i++) {
+    const share = bmap.friction[i];
+    if (share <= 0) continue;
+    const p = plate[i];
+    const q = bmap.other[i];
+    contact[Math.min(p, q) * P + Math.max(p, q)] += 0.5 * share;
+  }
+  for (let p = 0; p < P; p++) {
+    for (let q = p + 1; q < P; q++) {
+      const c = contact[p * P + q];
+      if (c <= 0) continue;
+      const k = Math.min(0.5, MOMENTUM_COUPLING * c * dt);
+      const wp = plates[p].velocity;
+      const wq = plates[q].velocity;
+      const sp = k * pull(mass, p, q); // the lighter plate gets the larger share
+      const sq = k * pull(mass, q, p);
+      for (let a = 0; a < 3; a++) {
+        const d = wq[a] - wp[a];
+        wp[a] += sp * d;
+        wq[a] -= sq * d;
+      }
+    }
+  }
+}
+
+function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float64Array, plates: Plate[], bmap: BoundaryMap, drag: DragField): void {
   const grid = state.grid;
   const n = grid.cellCount;
   const pos = grid.positions;
@@ -383,6 +549,17 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float
         j = nearestCell(grid, sx, sy, sz, i);
       } else {
         j = i;
+      }
+      // Friction drag: in a shear zone the cell's own crust follows the plate
+      // scraping past on this step (even if its own plate did not step), as often
+      // as its drag weight says; rigid motion if that would pull from off the plate.
+      const w = c === 0 ? drag.weight[i] : 0;
+      if (w > 0 && w > drag.threshold[p * plates.length + drag.partner[i]]) {
+        const Q = inverse[drag.partner[i]];
+        const jd = Q
+          ? nearestCell(grid, Q[0] * x + Q[1] * y + Q[2] * z, Q[3] * x + Q[4] * y + Q[5] * z, Q[6] * x + Q[7] * y + Q[8] * z, i)
+          : i;
+        if (plate[jd] === p) j = jd;
       }
       if (plate[j] === p) {
         claimP[claims] = p;
@@ -484,50 +661,98 @@ function conserve(before: Float32Array, after: Float32Array): void {
   }
 }
 
-function classifyBoundaries(state: WorldState, plates: Plate[], rank: Float64Array, dt: number, bmap: BoundaryMap): void {
+/** Scratch result of boundaryFrame: [q, along, relSpeed, norm, nearest q-side neighbour]. */
+type Frame = Float64Array;
+
+/**
+ * How cell i meets the neighbouring plate it touches most: the boundary normal is
+ * averaged over i and its same-plate neighbours (a single neighbour's direction
+ * zig-zags along the hexagonal grid, so a sliding boundary used to alternate
+ * convergent/divergent cell by cell). Writes q, the approach component `along`
+ * (> 0: q recedes), the relative speed, their ratio and the q-side neighbour most
+ * in line with the normal. Returns false if i is not on a boundary.
+ */
+function boundaryFrame(state: WorldState, plates: Plate[], i: number, out: Frame): boolean {
   const grid = state.grid;
-  const n = grid.cellCount;
   const pos = grid.positions;
   const off = grid.nbrOffsets;
   const list = grid.nbrList;
   const plate = state.plateId;
+  const p = plate[i];
+  // The other plate with the most neighbours of i (ties: the first seen).
+  let q = -1;
+  let qCount = 0;
+  for (let k = off[i], e = off[i + 1]; k < e; k++) {
+    const c = plate[list[k]];
+    if (c === p || c === q) continue;
+    let count = 0;
+    for (let m = off[i]; m < e; m++) if (plate[list[m]] === c) count++;
+    if (count > qCount) { q = c; qCount = count; }
+  }
+  if (q < 0) return false;
+  const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+  // Normal: sum of steps from i and its same-plate neighbours into q.
+  let nx = 0, ny = 0, nz = 0;
+  const addSteps = (a: number) => {
+    for (let k = off[a], e = off[a + 1]; k < e; k++) {
+      const j = list[k];
+      if (plate[j] !== q) continue;
+      nx += pos[j * 3] - pos[a * 3];
+      ny += pos[j * 3 + 1] - pos[a * 3 + 1];
+      nz += pos[j * 3 + 2] - pos[a * 3 + 2];
+    }
+  };
+  addSteps(i);
+  for (let k = off[i], e = off[i + 1]; k < e; k++) if (plate[list[k]] === p) addSteps(list[k]);
+  const radial = nx * x + ny * y + nz * z;
+  nx -= radial * x; ny -= radial * y; nz -= radial * z;
+  const nl = Math.hypot(nx, ny, nz) || 1;
+  nx /= nl; ny /= nl; nz /= nl;
+  const wp = plates[p].velocity;
+  const wq = plates[q].velocity;
+  // Relative surface velocity of q seen from p at this cell: (ωq − ωp) × x.
+  const ax = wq[0] - wp[0], ay = wq[1] - wp[1], az = wq[2] - wp[2];
+  const rx = ay * z - az * y, ry = az * x - ax * z, rz = ax * y - ay * x;
+  const along = rx * nx + ry * ny + rz * nz;
+  const rel = Math.hypot(rx, ry, rz);
+  let bestJ = -1;
+  let bestDot = -Infinity;
+  for (let k = off[i], e = off[i + 1]; k < e; k++) {
+    const j = list[k];
+    if (plate[j] !== q) continue;
+    const d = (pos[j * 3] - x) * nx + (pos[j * 3 + 1] - y) * ny + (pos[j * 3 + 2] - z) * nz;
+    if (d > bestDot) { bestDot = d; bestJ = j; }
+  }
+  out[0] = q;
+  out[1] = along;
+  out[2] = rel;
+  out[3] = rel > 1e-12 ? along / rel : 0;
+  out[4] = bestJ;
+  return true;
+}
+
+/** Share of the motion at a boundary that is sliding, as friction sees it (0 if mostly head-on). */
+function slidingShare(norm: number): number {
+  return Math.abs(norm) < FRICTION_DOT ? Math.sqrt(1 - norm * norm) : 0;
+}
+
+function classifyBoundaries(state: WorldState, plates: Plate[], rank: Float64Array, dt: number, bmap: BoundaryMap): void {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const plate = state.plateId;
   const rock = state.rockType;
   const spacing = grid.spacing;
+  const f: Frame = new Float64Array(5);
 
   for (let i = 0; i < n; i++) {
     const p = plate[i];
-    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
-    const wp = plates[p].velocity;
-    // Surface velocity of my plate at this cell: ω × x
-    const vpx = wp[1] * z - wp[2] * y;
-    const vpy = wp[2] * x - wp[0] * z;
-    const vpz = wp[0] * y - wp[1] * x;
-    let bestAlong = 0;
-    let bestRel = 0;
-    let bestJ = -1;
-    for (let k = off[i], e = off[i + 1]; k < e; k++) {
-      const j = list[k];
-      const q = plate[j];
-      if (q === p) continue;
-      const wq = plates[q].velocity;
-      const rx = wq[1] * z - wq[2] * y - vpx;
-      const ry = wq[2] * x - wq[0] * z - vpy;
-      const rz = wq[0] * y - wq[1] * x - vpz;
-      let dx = pos[j * 3] - x, dy = pos[j * 3 + 1] - y, dz = pos[j * 3 + 2] - z;
-      const dl = Math.hypot(dx, dy, dz) || 1;
-      dx /= dl; dy /= dl; dz /= dl;
-      const along = rx * dx + ry * dy + rz * dz; // >0: other plate recedes from me
-      if (bestJ < 0 || Math.abs(along) > Math.abs(bestAlong)) {
-        bestAlong = along;
-        bestRel = Math.hypot(rx, ry, rz);
-        bestJ = j;
-      }
-    }
-    if (bestJ < 0) continue;
-    const q = plate[bestJ];
+    if (!boundaryFrame(state, plates, i, f)) continue;
+    const q = f[0];
+    const bestJ = f[4];
+    const norm = f[3];
     bmap.other[i] = q;
-    const norm = bestRel > 1e-12 ? bestAlong / bestRel : 0;
-    bmap.convergence[i] = (-bestAlong * dt) / spacing;
+    bmap.convergence[i] = (-f[1] * dt) / spacing;
+    bmap.friction[i] = f[2] > 1e-12 ? slidingShare(norm) : 0;
     if (norm < CONVERGENT_DOT) {
       bmap.type[i] = BoundaryType.Convergent;
       const mine = isBuoyant(rock[i]);

@@ -1,7 +1,9 @@
 import { test, assert } from './harness.ts';
 import { generateWorld } from '../src/generation/index.ts';
 import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
-import { stepTectonics, OROGEN_WIDTH, buckle, createBoundaryMap } from '../src/core/plates.ts';
+import { stepTectonics, OROGEN_WIDTH, buckle, createBoundaryMap, Plate, syncPlateCells, STEP_FRACTION, DRAG_REACH } from '../src/core/plates.ts';
+import { subdivide } from '../src/core/icosphere.ts';
+import { createWorldState } from '../src/core/world.ts';
 import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
 import { totalSubsurface } from '../src/core/world.ts';
 
@@ -223,4 +225,114 @@ test('squeezed plates buckle into folds that average out and travel with the pla
   p.frame = Float64Array.of(c, -sn, 0, sn, c, 0, 0, 0, 1); // plate turned by 0.3 rad about z
   const f1 = at(0.6 * c - 0.0 * sn, 0.6 * sn + 0.0 * c, 0.8); // same crust, moved with the plate
   assert(Math.abs(f0 - f1) < 1e-9, 'fold pattern travels with the plate');
+});
+
+/**
+ * Two plates split at the equator scrape past each other: the north one continental
+ * (heavy), the south one oceanic (light), equal and opposite speeds. A marker stripe
+ * runs north–south across the fault.
+ */
+function scrapingWorld(seed = 1) {
+  const s = createWorldState(subdivide(5));
+  s.seed = seed;
+  const n = s.grid.cellCount;
+  const pos = s.grid.positions;
+  const w = s.grid.spacing * STEP_FRACTION; // one step per tick at dt 1
+  const plates = [new Plate(0, [0, 0, w], 'continental'), new Plate(1, [0, 0, -w], 'oceanic')];
+  for (let i = 0; i < n; i++) {
+    const north = pos[i * 3 + 2] > 0;
+    s.plateId[i] = north ? 0 : 1;
+    s.rockType[i] = north ? RockType.Continental : RockType.Oceanic;
+    s.elevation[i] = north ? 500 : -4500;
+    const lon = Math.atan2(pos[i * 3 + 1], pos[i * 3]);
+    // Three cells wide: resampling in a shear zone drops some cells, and a one-cell
+    // stripe could lose a whole row.
+    s.fracture[i] = Math.abs(lon) < s.grid.spacing * 1.6 ? 1 : 0;
+  }
+  syncPlateCells(s, plates);
+  return { s, plates, pos, n };
+}
+
+/** Marker drift per latitude row (in cell spacings), relative to rigid motion of the row's plate. */
+function markerDrift(s: ReturnType<typeof createWorldState>, plates: Plate[], pos: Float32Array) {
+  const angle = (p: Plate) => Math.atan2(p.frame[3], p.frame[0]); // both rotate about z
+  const sums = new Map<number, { x: number; y: number }>();
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    if (s.fracture[i] < 0.5) continue;
+    const z = pos[i * 3 + 2];
+    const row = Math.round(Math.asin(z) / s.grid.spacing);
+    if (row === 0) continue;
+    const rigid = angle(plates[row > 0 ? 0 : 1]);
+    const lon = Math.atan2(pos[i * 3 + 1], pos[i * 3]) - rigid;
+    const e = sums.get(row) ?? { x: 0, y: 0 };
+    e.x += Math.cos(lon); e.y += Math.sin(lon);
+    sums.set(row, e);
+  }
+  const drift = new Map<number, number>();
+  for (const [row, e] of sums) {
+    const lat = row * s.grid.spacing;
+    drift.set(row, (Math.atan2(e.y, e.x) * Math.cos(lat)) / s.grid.spacing);
+  }
+  return drift;
+}
+
+test('scraping plates are a transform boundary with friction, not a zig-zag of ridges and trenches', () => {
+  const { s, plates } = scrapingWorld();
+  const b = stepTectonics(s, plates, 1);
+  let boundary = 0, transform = 0, scraping = 0;
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    if (b.other[i] < 0) continue;
+    boundary++;
+    if (b.type[i] === BoundaryType.Transform) transform++;
+    if (b.friction[i] > 0.8) scraping++;
+  }
+  console.log(`      equator fault: ${transform}/${boundary} boundary cells transform, ${scraping} scraping hard`);
+  assert(transform / boundary > 0.9, 'a sliding boundary should classify as transform');
+  assert(scraping / boundary > 0.9, 'a sliding boundary should feel friction');
+});
+
+test('friction drags the crust along the fault, and the heavier plate drags the lighter one more', () => {
+  // Drag is applied in seeded whole steps, so average a few worlds.
+  const seeds = [1, 2, 3, 4];
+  const total = new Map<number, number>();
+  for (const seed of seeds) {
+    const { s, plates, pos } = scrapingWorld(seed);
+    for (let t = 0; t < 12; t++) { stepTectonics(s, plates, 1); s.simulationYear++; }
+    for (const [k, d] of markerDrift(s, plates, pos)) total.set(k, (total.get(k) ?? 0) + d / seeds.length);
+  }
+  const row = (k: number) => total.get(k) ?? NaN;
+  console.log(`      marker drift by row (cells, + = with the heavy plate): ` +
+    [-6, -4, -2, -1, 1, 2, 4, 6].map((k) => `${k}:${row(k).toFixed(2)}`).join(' '));
+  // Light (south) crust next to the fault is carried along with the heavy plate...
+  assert(row(-1) > 0.5, `light plate's edge should be dragged along (${row(-1)})`);
+  // ...the heavy plate's edge is held back less...
+  assert(row(1) < 0 && Math.abs(row(1)) < row(-1), `heavy plate's edge should be dragged less (${row(1)} vs ${row(-1)})`);
+  // ...and crust beyond the shear zone stays rigid.
+  const far = DRAG_REACH + 3;
+  assert(Math.abs(row(far)) < 0.5 && Math.abs(row(-far)) < 0.5, `far rows should not drift (${row(far)}, ${row(-far)})`);
+});
+
+test('the heavier plate tears slivers off the lighter one, so the fault does not plane itself straight', () => {
+  const { s, plates, pos } = scrapingWorld();
+  for (let t = 0; t < 30; t++) { stepTectonics(s, plates, 1); s.simulationYear++; }
+  let torn = 0, wrongWay = 0;
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    const north = pos[i * 3 + 2] > 0;
+    if (!north && s.plateId[i] === 0) torn++;
+    if (north && s.plateId[i] === 1) wrongWay++;
+  }
+  console.log(`      south-side cells now carried by the heavy plate: ${torn}; north-side cells lost to the light plate: ${wrongWay}`);
+  assert(torn >= 10, 'the heavy plate should capture slivers of the light one');
+  assert(wrongWay <= torn / 4, 'slivers should mostly go from the lighter plate to the heavier one');
+});
+
+test('friction pulls scraping plates\' speeds together; the lighter plate changes more', () => {
+  const { s, plates } = scrapingWorld();
+  const w0 = plates.map((p) => p.velocity[2]);
+  for (let t = 0; t < 40; t++) { stepTectonics(s, plates, 1); s.simulationYear++; }
+  const dHeavy = Math.abs(plates[0].velocity[2] - w0[0]);
+  const dLight = Math.abs(plates[1].velocity[2] - w0[1]);
+  console.log(`      change in rotation rate: heavy ${(100 * dHeavy / Math.abs(w0[0])).toFixed(1)}%, light ${(100 * dLight / Math.abs(w0[1])).toFixed(1)}%`);
+  assert(dLight > 1.5 * dHeavy, 'the lighter plate should be slowed more');
+  assert(Math.abs(plates[1].velocity[2]) < Math.abs(w0[1]), 'friction slows the light plate');
 });

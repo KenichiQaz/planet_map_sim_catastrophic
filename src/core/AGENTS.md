@@ -17,7 +17,7 @@ Files:
   heap.ts        typed-array MinHeap (priority flood, continent growth)
   icosphere.ts   subdivide, nearestCell (greedy walk), cellsWithinHops, lat/lon of a cell
   world.ts       WorldState, createWorldState, cloneWorldState, (de)serializeWorldState
-  plates.ts      Plate, stepTectonics(state, plates, dt) => BoundaryMap
+  plates.ts      Plate, stepTectonics(state, plates, dt) => BoundaryMap (incl. scraping friction)
   volcanism.ts   createHotspots, stepVolcanism(state, boundaries, dt), erupt
   hydrology.ts   solveSeaLevel, stepHydrology(state) => { order, filled }, isRiver,
                  sequesterExcessWater (mantle hydration of excess flood water)
@@ -48,6 +48,22 @@ Deviations from the original plan (with reasons):
     Opening ocean there cut troughs, then river valleys, through collision belts. Advection
     renormalizes subsurface water and sediment totals (resampling would otherwise create
     water — this flooded seed 0 before the fix)
+  - Boundary classification uses the boundary normal averaged over the cell and its same-plate
+    neighbours (against the plate it touches most). Classifying from the single most-aligned
+    neighbour zig-zagged on the hex grid: sliding boundaries came out as alternating
+    convergent/divergent cells (32 of ~1900 boundary cells were transform; now ~200)
+  - Scraping friction (not in the plan): boundaries whose approach is < FRICTION_DOT (0.5) of
+    the relative motion scrape (BoundaryMap.friction = sliding share). Plate mass = cells, with
+    continental cells counted CONTINENTAL_MASS (2)×; each plate is moved by the other in
+    proportion to the other's share of their mass, so the heavier affects the lighter more:
+    drag (crust within DRAG_REACH cells follows the other plate up to DRAG_COUPLING of its
+    motion, fading DRAG_FALLOFF per cell; applied in whole steps with one seeded threshold per
+    plate pair per step, since a fractional pull rounds back to the cell and locked the fault),
+    slivers (on a step a scraping cell of the lighter plate is torn off to the heavier one with
+    chance SLIVER_RATE × share × mass contrast; much higher rates ate the light plate row by
+    row) and momentum (Euler vectors pull together by MOMENTUM_COUPLING per scraping cell,
+    conserving mass-weighted rotation). Without friction the rank contest shaved every bump off
+    a sliding boundary and planed it ruler-straight
   - Soft plates (not in the plan): ranges load the crust and bend a foreland basin
     FLEX_REACH cells beyond them (FLEX_RATIO of the uplift, either plate); a plate squeezed
     at its convergent edges buckles into fold waves 4–9 cells long, fixed in its own frame

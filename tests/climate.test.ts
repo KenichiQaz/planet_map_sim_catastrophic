@@ -1,7 +1,7 @@
 import { test, assert } from './harness.ts';
 import { annualInsolation, stepAtmosphere, orographicLift, solarInsolation } from '../src/core/atmosphere.ts';
 import { subdivide, cellLatitude, cellsWithinHops } from '../src/core/icosphere.ts';
-import { createWorldState } from '../src/core/world.ts';
+import { createWorldState, cloneWorldState } from '../src/core/world.ts';
 import { BiomeType } from '../src/core/types.ts';
 import { finalWorld } from './full-run.ts';
 import { computeCurrents, stepOcean } from '../src/core/ocean.ts';
@@ -119,18 +119,25 @@ test('ocean currents move heat without creating it; upwelling cools eastern marg
 });
 
 test('mountains slow and block the wind', () => {
-  const s = finalWorld();
+  // Controlled: the same world with and without its relief, compared on the same
+  // high cells (comparing high ground with lowland elsewhere in the band mixed the
+  // terrain effect with where ranges happen to lie).
+  const s = cloneWorldState(finalWorld());
   const n = s.grid.cellCount;
-  let high = 0, nh = 0, low = 0, nl = 0;
+  const flat = cloneWorldState(s);
+  for (let i = 0; i < n; i++) if (flat.elevation[i] > flat.seaLevel) flat.elevation[i] = flat.seaLevel + 1;
+  stepAtmosphere(s, 0);
+  stepAtmosphere(flat, 0);
+  let high = 0, base = 0, nh = 0;
   for (let i = 0; i < n; i++) {
-    const h = s.elevation[i] - s.seaLevel;
     const lat = Math.abs((cellLatitude(s.grid, i) * 180) / Math.PI);
     if (lat < 35 || lat > 55) continue; // westerlies: strong, steady wind
-    const speed = Math.hypot(s.windU[i], s.windV[i]);
-    // Same latitude band, land only: high ground vs lowland isolates the terrain effect.
-    if (h > 1500) { high += speed; nh++; } else if (h >= 0 && h < 500) { low += speed; nl++; }
+    if (s.elevation[i] - s.seaLevel <= 1500) continue;
+    high += Math.hypot(s.windU[i], s.windV[i]);
+    base += Math.hypot(flat.windU[i], flat.windV[i]);
+    nh++;
   }
-  console.log(`      mean wind 35–55°: lowland <500 m ${(low / nl).toFixed(2)}, land >1500 m ${(high / nh).toFixed(2)} (n ${nh})`);
+  console.log(`      mean wind 35–55° over land >1500 m: ${(high / nh).toFixed(2)} with relief, ${(base / nh).toFixed(2)} flattened (n ${nh})`);
   assert(nh > 5, 'too few high cells');
-  assert(high / nh < 0.85 * (low / nl), 'high terrain should slow the wind');
+  assert(high < 0.85 * base, 'high terrain should slow the wind');
 });
