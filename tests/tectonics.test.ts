@@ -1,6 +1,6 @@
 import { test, assert } from './harness.ts';
 import { generateWorld } from '../src/generation/index.ts';
-import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
+import { triggerCatastrophe, stepFountains, stepCanopyCollapse, MINOR_SHARE, MICRO_SHARE } from '../src/generation/catastrophe.ts';
 import { stepTectonics, OROGEN_WIDTH, buckle, createBoundaryMap, Plate, syncPlateCells, STEP_FRACTION, DRAG_REACH } from '../src/core/plates.ts';
 import { subdivide, gridScale } from '../src/core/icosphere.ts';
 import { createWorldState } from '../src/core/world.ts';
@@ -14,7 +14,12 @@ test('step4: catastrophe assigns plates, crack-driven velocities, depletes press
   const p0 = totalSubsurface(s);
   const pressure0 = s.subsurfacePressure.slice();
   const plates = triggerCatastrophe(s, params);
-  assert(plates.length === params.plateCount, `plate count ${plates.length}`);
+  const tierCount = (t: string) => plates.filter((p) => p.tier === t).length;
+  assert(tierCount('major') === params.plateCount, `major plates ${tierCount('major')}`);
+  assert(tierCount('minor') === 2 * params.plateCount, `minor plates ${tierCount('minor')}`);
+  assert(tierCount('micro') === 4 * params.plateCount, `micro plates ${tierCount('micro')}`);
+  assert(plates.length === 7 * params.plateCount, `plate count ${plates.length}`);
+  for (const p of plates) assert(p.cells.size > 0, `plate ${p.id} (${p.tier}) has no cells`);
   for (let i = 0; i < s.grid.cellCount; i++) {
     const id = s.plateId[i];
     assert(id >= 0 && id < plates.length && Number.isInteger(id), `cell ${i} plate ${id}`);
@@ -132,15 +137,18 @@ test('more fractured plates move faster; fracture marks the crust along the crac
   const params = { ...DEFAULT_PARAMS, seed: 42 };
   const s = generateWorld(params);
   const plates = triggerCatastrophe(s, params);
-  const sum = new Float64Array(plates.length);
-  const cnt = new Float64Array(plates.length);
-  for (let i = 0; i < s.grid.cellCount; i++) { sum[s.plateId[i]] += s.fracture[i]; cnt[s.plateId[i]]++; }
-  const f = plates.map((p) => sum[p.id] / Math.max(1, cnt[p.id]));
-  const w = plates.map((p) => p.angularSpeed);
+  // A plate's fracture intensity is the value on its cracks (cells away from them get
+  // 0.4–1 of it; a cell mean would count the minor and micro plates' cracks inside it).
+  const top = new Float64Array(plates.length);
+  for (let i = 0; i < s.grid.cellCount; i++) top[s.plateId[i]] = Math.max(top[s.plateId[i]], s.fracture[i]);
+  // Major plates: minor and micro ones mostly ride along with them (CARRIED_SHARE).
+  const majors = plates.filter((p) => p.tier === 'major');
+  const f = majors.map((p) => top[p.id]);
+  const w = majors.map((p) => p.angularSpeed);
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
   const mf = mean(f), mw = mean(w);
   let cov = 0, vf = 0, vw = 0;
-  for (let k = 0; k < plates.length; k++) { cov += (f[k] - mf) * (w[k] - mw); vf += (f[k] - mf) ** 2; vw += (w[k] - mw) ** 2; }
+  for (let k = 0; k < majors.length; k++) { cov += (f[k] - mf) * (w[k] - mw); vf += (f[k] - mf) ** 2; vw += (w[k] - mw) ** 2; }
   const r = cov / Math.sqrt(vf * vw);
   console.log(`      correlation fracture ~ speed r = ${r.toFixed(2)}`);
   assert(r > 0.6, 'speed should follow fracture intensity');
@@ -174,15 +182,24 @@ test('many cracks drive the motion: each plate is pushed by several cracks, not 
       if (pressure[i] < 0.5 * maxP) continue;
       if (g.neighbors[i].every((j) => pressure[j] <= pressure[i])) highs++;
     }
-    let drivers = 0;
-    for (let p = 0; p < P; p++) {
-      let total = 0;
+    // Major plates (minor and micro ones mostly ride along with them). Ringed by minor
+    // and micro plates, a major plate has many cracks: count those giving >= 5% of its
+    // push, and check that no single one dominates.
+    let drivers = 0, largest = 0;
+    const majors = plates.filter((p) => p.tier === 'major').map((p) => p.id);
+    for (const p of majors) {
+      let total = 0, big = 0;
       for (let q = 0; q < P; q++) total += push[p * P + q];
-      for (let q = 0; q < P; q++) if (total > 0 && push[p * P + q] >= 0.15 * total) drivers++;
+      for (let q = 0; q < P; q++) {
+        if (total > 0 && push[p * P + q] >= 0.05 * total) drivers++;
+        if (total > 0) big = Math.max(big, push[p * P + q] / total);
+      }
+      largest += big / majors.length;
     }
-    console.log(`      seed ${seed}: ${highs} reservoir highs; ${(drivers / P).toFixed(1)} cracks drive each plate on average`);
+    console.log(`      seed ${seed}: ${highs} reservoir highs; ${(drivers / majors.length).toFixed(1)} cracks drive each major plate on average, the largest gives ${(100 * largest).toFixed(0)}% of its push`);
     assert(highs >= 2, `seed ${seed}: subsurface water should sit in several reservoirs`);
-    assert(drivers / P >= 2, `seed ${seed}: plates should be driven by several cracks`);
+    assert(largest < 0.5, `seed ${seed}: one crack should not drive a plate on its own`);
+    assert(drivers / majors.length >= 2, `seed ${seed}: plates should be driven by several cracks`);
     // And every plate actually moves.
     assert(plates.every((p) => p.angularSpeed > 0), 'every plate moves');
   }
@@ -372,4 +389,30 @@ test('a plate catching up with one drifting the same way does not hand it stripe
   console.log(`      leader cells turned continent ${handed}, follower continent reclaiming the false gap ${kept}`);
   assert(handed === 0, `the follower's continent should not accrete onto the leader (${handed} cells)`);
   assert(kept > 0, 'the follower should close the false gap with its own continent');
+});
+
+test('minor and micro plates: 2× and 4× the slider, small, and mostly along the major boundaries', () => {
+  for (const plateCount of [5, 12, 25]) {
+    const params = { ...DEFAULT_PARAMS, seed: 7, plateCount };
+    const s = generateWorld(params);
+    const plates = triggerCatastrophe(s, params);
+    const n = s.grid.cellCount;
+    const share = (t: string) => plates.filter((p) => p.tier === t).reduce((a, p) => a + p.cells.size, 0) / n;
+    const largest = (t: string) => Math.max(...plates.filter((p) => p.tier === t).map((p) => p.cells.size));
+    const smallestMajor = Math.min(...plates.filter((p) => p.tier === 'major').map((p) => p.cells.size));
+    // Small plates that touch at least one other plate than the one around them.
+    let straddling = 0, small = 0;
+    for (const p of plates) {
+      if (p.tier === 'major') continue;
+      small++;
+      const others = new Set<number>();
+      for (const i of p.cells) for (const j of s.grid.neighbors[i]) if (s.plateId[j] !== p.id) others.add(s.plateId[j]);
+      if (others.size >= 2) straddling++;
+    }
+    console.log(`      ${plateCount} majors: minor ${(100 * share('minor')).toFixed(1)}%, micro ${(100 * share('micro')).toFixed(1)}% of the globe; ${straddling}/${small} small plates touch 2+ plates`);
+    assert(Math.abs(share('minor') - MINOR_SHARE) < 0.06, `minor share ${share('minor')}`);
+    assert(Math.abs(share('micro') - MICRO_SHARE) < 0.03, `micro share ${share('micro')}`);
+    assert(largest('micro') < largest('minor') && largest('minor') < smallestMajor, 'tiers should be ordered by size');
+    assert(straddling > 0.6 * small, 'small plates should sit between plates, not inside one');
+  }
 });

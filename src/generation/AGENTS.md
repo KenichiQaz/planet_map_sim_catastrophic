@@ -33,4 +33,13 @@ Deviations from the original plan (with reasons):
     the summed torque's axis. Speed: fracture intensity (55%), mean pressure (15%), and how
     much the pushes agree (balance, 20%). Plates launched straight out of one centre (a
     single "crack") spread into a ring of land around one ocean
+  - Plate tiers (Plate.tier): params.plateCount major plates (warped Voronoi), then
+    MINOR_PER_MAJOR (2)× minor and MICRO_PER_MAJOR (4)× micro plates carved over them as
+    noise-warped caps (carvePlates). They cover MINOR_SHARE 20% / MICRO_SHARE 5% of the
+    globe for any slider value, seeds favour the major cracks (so most straddle two or
+    more plates), and no plate takes another's seed cell. Fracture and pressure in the
+    speed are scaled by the major plates (small plates are all edge and would set the
+    scale). A small plate moves CARRIED_SHARE (85%) with the majors it was cut from, plus
+    15% its own crack push: ringed by its own cracks its pushes cancel, and alone it
+    drifted any way and closed half its cracks
 Verification (npm test): step3 generation · step4 catastrophe

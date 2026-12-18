@@ -14,7 +14,7 @@ interface RangeSpec {
 
 const RANGES: RangeSpec[] = [
   { key: 'axialTilt', label: 'Axial tilt', min: 0, max: 90, step: 0.5, value: 0, format: (v) => `${v.toFixed(1)}°` },
-  { key: 'plateCount', label: 'Plates', min: 5, max: 25, step: 1, value: 12, format: (v) => `${v}` },
+  { key: 'plateCount', label: 'Major plates', min: 5, max: 25, step: 1, value: 12, format: (v) => `${v}` },
   {
     key: 'subSurfaceWaterMultiplier',
     label: 'Subsurface water',

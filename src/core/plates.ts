@@ -15,6 +15,8 @@ import type { WorldState } from './world.ts';
 
 export type Vec3 = [number, number, number];
 
+export type PlateTier = 'major' | 'minor' | 'micro';
+
 export class Plate {
   id: number;
   /** Euler-pole vector: unit rotation axis × angular speed (radians per tectonic time unit). */
@@ -29,8 +31,12 @@ export class Plate {
   /** Fold waves fixed in the plate frame, 5 numbers each: direction xyz, phase, amplitude. */
   folds: Float64Array | null = null;
 
-  constructor(id: number, velocity: Vec3, type: 'continental' | 'oceanic') {
+  /** Size class: the slider's major plates, 2× as many minor ones, 4× as many micro ones. */
+  tier: PlateTier;
+
+  constructor(id: number, velocity: Vec3, type: 'continental' | 'oceanic', tier: PlateTier = 'major') {
     this.id = id;
+    this.tier = tier;
     this.velocity = velocity;
     this.cells = new Set();
     this.age = 0;

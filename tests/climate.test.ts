@@ -73,7 +73,16 @@ test('step9: windward slopes wetter than lee; deserts in rain shadows', () => {
 });
 
 test('ocean currents: gyres run poleward on western ocean margins, equatorward on eastern ones', () => {
-  const s = finalWorld();
+  // Controlled: a water planet with two plain continents (a simulated world's coasts
+  // are broken up by islands and micro-continents, which blur the gyre signal).
+  const s = oceanWorld(23.5);
+  const pos = s.grid.positions;
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    const lon = (Math.atan2(pos[i * 3], pos[i * 3 + 2]) * 180) / Math.PI;
+    const lat = Math.abs((cellLatitude(s.grid, i) * 180) / Math.PI);
+    if (lat < 60 && ((lon > -40 && lon < 0) || (lon > 100 && lon < 140))) s.elevation[i] = 500;
+  }
+  stepAtmosphere(s, 0);
   const { current } = computeCurrents(s);
   const { positions: p, nbrOffsets: off, nbrList: L } = s.grid;
   const E = s.elevation;

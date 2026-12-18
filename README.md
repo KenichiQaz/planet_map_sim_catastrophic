@@ -23,7 +23,7 @@ A water canopy collapses, the supercontinent fractures into plates, and fountain
 
 ## Features
 
-- **Physically motivated pipeline.** It simulates plate tectonics (every venting crack pushes the plates on both sides apart; all plates step together on one clock; plates that scrape past each other drag, slow and tear slivers off one another, the heavier plate more; the most shattered plates move fastest and their broken crust erodes fastest; arriving continents dock and build ranges; trenches up to ~9 km; squeezed plates buckle into basins and swells, and ranges bend foreland basins), lakes whose floods breach their rims and carve canyons, broad mountain belts that reach 5–7 km, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, wind-driven ocean gyres with coastal upwelling, mountains that block and dry the wind (rain shadows, föhn), and Whittaker biomes.
+- **Physically motivated pipeline.** It simulates plate tectonics (major, minor and micro plates; every venting crack pushes the plates on both sides apart; all plates step together on one clock; plates that scrape past each other drag, slow and tear slivers off one another, the heavier plate more; the most shattered plates move fastest and their broken crust erodes fastest; arriving continents dock and build ranges; trenches up to ~9 km; squeezed plates buckle into basins and swells, and ranges bend foreland basins), lakes whose floods breach their rims and carve canyons, broad mountain belts that reach 5–7 km, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, wind-driven ocean gyres with coastal upwelling, mountains that block and dry the wind (rain shadows, föhn), and Whittaker biomes.
 - **Deterministic.** The same seed and parameters always produce the same planet.
 - **Fast.** A full ten-era run takes about 40 seconds in Node (about a minute in the browser) on a 40,962-cell icosphere, inside a Web Worker, so the UI never blocks.
 - **Interactive globe.** WebGL2 renders the planet live every 5 ticks, so you watch continents drift. You can view it by elevation, biome, temperature, precipitation or plate.
@@ -63,7 +63,7 @@ To build for production, run `npm run build`. The static site goes to `dist/`, a
 | --- | --- | --- | --- |
 | Seed | integer ≥ 0 | random | Selects the planet. Same seed, same world. |
 | Axial tilt | 0–90° | 0° | Seasonality. High tilt warms the poles and widens climate bands. |
-| Plates | 5–25 | 12 | Number of plates the supercontinent fractures into. |
+| Major plates | 5–25 | 12 | Number of major plates the supercontinent fractures into. Twice as many minor plates and four times as many micro plates are carved out along their boundaries (12 → 12 + 24 + 48). |
 | Subsurface water | ×0.5–×2 | ×1.0 | Water released by the fountains, which sets how deep the flood is. |
 | Canopy water | 0–0.3 | 0.15 | Water mass of the collapsing canopy. |
 | Tectonic speed | 1–100 | 50 | Scales plate motion in every era. |
