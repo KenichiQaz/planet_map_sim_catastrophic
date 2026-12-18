@@ -135,3 +135,64 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
   }
   for (let i = 0; i < n; i++) elev[i] += delta[i];
 }
+
+/** Chance per tick that a full-size lake breaches its outlet (scaled by eraPhase and size). */
+export const BREACH_CHANCE = 0.04;
+/** Lake volume (metre·cells) at which the breach chance is full. */
+export const BREACH_VOLUME = 20000;
+/** Cells downstream of the outlet that a breach flood cuts into a canyon. */
+export const CANYON_CELLS = 4;
+
+/**
+ * Lake outlet breaches: a lake overflowing its rim can cut through it in a flood,
+ * carving a canyon downstream and lowering (in time draining) the lake. Each cut
+ * removes at most MAX_INCISION_FRACTION of a cell's drop to its outlet, so no cell
+ * is cut below the cell it drains to (LAWS.bend incision_keeps_outlet).
+ * Needs fresh hydrology (flowDir, waterDepth). Returns the number of breaches.
+ */
+export function stepLakeOutlets(state: WorldState, eraPhase: number, rng: () => number): number {
+  const n = state.grid.cellCount;
+  const elev = state.elevation;
+  const sea = state.seaLevel;
+  const water = state.waterDepth;
+  const flowDir = state.flowDir;
+  const isLake = (i: number) => elev[i] >= sea && water[i] > 0;
+  // Outlet of every lake cell: the first non-lake cell down its flow path.
+  const outlet = new Int32Array(n).fill(-2);
+  const volume = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    if (!isLake(i)) continue;
+    let c = i;
+    const path: number[] = [];
+    while (c >= 0 && isLake(c) && outlet[c] === -2) {
+      path.push(c);
+      c = flowDir[c];
+    }
+    const r = c < 0 ? -1 : isLake(c) ? outlet[c] : c;
+    for (const p of path) outlet[p] = r;
+    if (r >= 0) volume.set(r, (volume.get(r) ?? 0) + water[i]);
+  }
+  let breaches = 0;
+  for (const [r, v] of volume) {
+    if (rng() >= BREACH_CHANCE * eraPhase * Math.min(1, v / BREACH_VOLUME)) continue;
+    breaches++;
+    // Flood: cut the rim and a short canyon below it.
+    let c = r;
+    let carried = 0;
+    for (let k = 0; k < CANYON_CELLS && c >= 0 && elev[c] >= sea; k++) {
+      const d = flowDir[c];
+      if (d < 0) break;
+      const base = Math.max(elev[d], sea);
+      const drop = elev[c] - base;
+      if (drop > 0) {
+        const cut = MAX_INCISION_FRACTION * drop;
+        elev[c] -= cut;
+        carried += cut;
+      }
+      c = d;
+    }
+    // The flood dumps what it carved where the canyon ends.
+    if (c >= 0 && elev[c] >= sea) state.sediment[c] += carried;
+  }
+  return breaches;
+}

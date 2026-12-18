@@ -1,7 +1,9 @@
 import { test, assert } from './harness.ts';
 import { tectonicWorld } from './fixtures.ts';
 import { stepHydrology, cellDistanceMeters, slopeAngle, RIVER_THRESHOLD } from '../src/core/hydrology.ts';
-import { stepErosion, MAX_STABLE_SLOPE } from '../src/core/erosion.ts';
+import { stepErosion, stepLakeOutlets, MAX_STABLE_SLOPE } from '../src/core/erosion.ts';
+import { finalWorld } from './full-run.ts';
+import { cloneWorldState } from '../src/core/world.ts';
 
 function maxSlopeDeg(state: ReturnType<typeof tectonicWorld>['state']): number {
   let m = 0;
@@ -74,4 +76,33 @@ test('shattered crust erodes faster than intact crust', () => {
   }
   console.log(`      river cells lowered: intact ${lostA.toFixed(0)} m, shattered ${lostB.toFixed(0)} m in total`);
   assert(lostB > 1.5 * lostA, 'fractured crust should erode markedly faster');
+});
+
+test('lake floods breach their outlets, cut canyons and drain the lake, never below the outlet', () => {
+  const s = cloneWorldState(finalWorld());
+  stepHydrology(s);
+  const lakeVolume = () => {
+    let v = 0;
+    for (let i = 0; i < s.grid.cellCount; i++) if (s.elevation[i] >= s.seaLevel) v += s.waterDepth[i];
+    return v;
+  };
+  const v0 = lakeVolume();
+  let breaches = 0;
+  for (let t = 0; t < 10; t++) {
+    const before = s.elevation.slice();
+    const dir = s.flowDir.slice();
+    breaches += stepLakeOutlets(s, 1, () => 0); // every lake breaches
+    for (let i = 0; i < s.grid.cellCount; i++) {
+      const d = dir[i];
+      if (d < 0 || s.elevation[i] >= before[i]) continue;
+      // Never below the cell it drains to (LAWS.bend incision_keeps_outlet).
+      const base = Math.max(s.elevation[d], s.seaLevel);
+      assert(s.elevation[i] >= base - 1e-3, `cell ${i} cut below its outlet`);
+    }
+    stepHydrology(s);
+  }
+  const v1 = lakeVolume();
+  console.log(`      ${breaches} breaches over 10 ticks: lake water ${(v0 / 1000).toFixed(1)} → ${(v1 / 1000).toFixed(1)} km·cells`);
+  assert(v0 > 0, 'the test world should have lakes');
+  assert(breaches > 0 && v1 < 0.8 * v0, 'breaches should drain lakes');
 });

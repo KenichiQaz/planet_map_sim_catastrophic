@@ -48,6 +48,16 @@ Deviations from the original plan (with reasons):
     Opening ocean there cut troughs, then river valleys, through collision belts. Advection
     renormalizes subsurface water and sediment totals (resampling would otherwise create
     water — this flooded seed 0 before the fix)
+  - Soft plates (not in the plan): ranges load the crust and bend a foreland basin
+    FLEX_REACH cells beyond them (FLEX_RATIO of the uplift, either plate); a plate squeezed
+    at its convergent edges buckles into fold waves 4–9 cells long, fixed in its own frame
+    (Plate.frame accumulates its rotation) and growing with compression per sqrt(area).
+    Zero-mean; folds and basins are where most lakes form
+  - Lake breaches (erosion.ts stepLakeOutlets, not in the plan): each tick a lake overflows
+    and breaches its outlet with chance BREACH_CHANCE·eraPhase·min(1, volume/BREACH_VOLUME),
+    cutting the rim and CANYON_CELLS cells below it by MAX_INCISION_FRACTION of their drop
+    (so never below their outlet: LAWS.bend incision_keeps_outlet). Repeated breaches
+    drain lakes and carve canyons; the carved rock is dumped where the canyon ends
   - Trenches: a subducting boundary cell sinks 50%/tick toward a depth between 60% and 100%
     of the way from ABYSSAL_DEPTH to TRENCH_DEPTH (-9500), by convergence rate. Deepening
     the crust bit by bit never got below abyssal depth: each plate step consumes the old

@@ -13,7 +13,7 @@ import {
 } from '../src/generation/catastrophe.ts';
 import { stepVolcanism } from '../src/core/volcanism.ts';
 import { stepHydrology, sequesterExcessWater } from '../src/core/hydrology.ts';
-import { stepErosion } from '../src/core/erosion.ts';
+import { stepErosion, stepLakeOutlets } from '../src/core/erosion.ts';
 import { stepAtmosphere, assignBiomes } from '../src/core/atmosphere.ts';
 import { stepTectonics, type Plate } from '../src/core/plates.ts';
 import { impact, WINTER_DECAY, type ImpactRecord, type ImpactSize } from '../src/core/impacts.ts';
@@ -112,6 +112,7 @@ export class Simulation {
   impacts: ImpactRecord[] = [];
   private fountains = true;
   private readonly meteorRng: () => number;
+  private readonly lakeRng: () => number;
   private readonly t0 = performance.now();
 
   constructor(params: SimParams) {
@@ -119,6 +120,7 @@ export class Simulation {
     this.state = generateWorld(params);
     this.plates = triggerCatastrophe(this.state, params);
     this.meteorRng = mulberry32(deriveSeed(params.seed, 600));
+    this.lakeRng = mulberry32(deriveSeed(params.seed, 700));
   }
 
   /** Strike now. With no position, a random point is chosen (seeded). */
@@ -169,6 +171,7 @@ export class Simulation {
       if (e >= SEQUESTRATION_ERA_INDEX) sequesterExcessWater(state);
       const hydro = stepHydrology(state);
       stepErosion(state, era.erosionPhase, hydro.order);
+      stepLakeOutlets(state, era.erosionPhase, this.lakeRng);
       stepAtmosphere(state, (this.globalTick * DAYS_PER_TICK) % 365);
       state.impactWinter *= WINTER_DECAY;
       state.simulationYear += 1;

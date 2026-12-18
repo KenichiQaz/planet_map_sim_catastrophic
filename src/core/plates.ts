@@ -9,6 +9,7 @@
 // Boundaries are then classified every tick from relative plate velocity.
 
 import { nearestCell } from './icosphere.ts';
+import { mulberry32, deriveSeed, randomUnitVector } from './random.ts';
 import { BoundaryType, RockType } from './types.ts';
 import type { WorldState } from './world.ts';
 
@@ -23,6 +24,10 @@ export class Plate {
   type: 'continental' | 'oceanic';
   /** Rotation gathered toward the next shared step (radians; may be slightly negative). */
   pendingAngle: number;
+  /** Total rotation since the catastrophe (row-major 3x3): plate frame -> world. */
+  frame: Float64Array = Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1);
+  /** Fold waves fixed in the plate frame, 5 numbers each: direction xyz, phase, amplitude. */
+  folds: Float64Array | null = null;
 
   constructor(id: number, velocity: Vec3, type: 'continental' | 'oceanic') {
     this.id = id;
@@ -69,6 +74,16 @@ export const MAX_OROGENIC_HEIGHT = 8000;
 export const RIFT_RATE = 150;
 export const ARC_RATE = 0.15; // ocean–ocean arc uplift, as a fraction of OROGENY_RATE
 export const ARC_CREST = -1000; // tectonic uplift alone keeps island arcs submarine
+/** Foreland basins: cells beyond a range that sag, and sag per metre of range uplift. */
+export const FLEX_REACH = 3;
+export const FLEX_RATIO = 0.25;
+/** Fold growth (m per tick) per unit of plate compression (see buckle). */
+export const BUCKLE_RATE = 30;
+/** Fold wavelengths, in grid spacings (~220 km each). */
+const FOLD_MIN_CELLS = 4;
+const FOLD_MAX_CELLS = 9;
+const FOLD_WAVES = 4;
+
 /** Cells inland over which continental uplift spreads, and the share kept per cell. */
 export const OROGEN_WIDTH = 2;
 export const OROGEN_SPREAD = 0.6;
@@ -95,6 +110,14 @@ export function createBoundaryMap(n: number): BoundaryMap {
 export function syncPlateCells(state: WorldState, plates: Plate[]): void {
   for (const p of plates) p.cells.clear();
   for (let i = 0; i < state.grid.cellCount; i++) plates[state.plateId[i]]?.cells.add(i);
+}
+
+function multiply3(a: Float64Array, b: Float64Array): Float64Array {
+  const out = new Float64Array(9);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+  }
+  return out;
 }
 
 /** Rotation matrix (row-major 3x3) for angle `a` about unit axis k. */
@@ -154,6 +177,7 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       p.pendingAngle -= stepAngle;
       const axis: Vec3 = [p.velocity[0] / w, p.velocity[1] / w, p.velocity[2] / w];
       inverse[p.id] = rotationMatrix(axis, -stepAngle);
+      p.frame = multiply3(rotationMatrix(axis, stepAngle), p.frame);
       anyMove = true;
     }
     if (anyMove) {
@@ -219,9 +243,22 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
     }
     uplift.set(next);
   }
+  // Flexure: a range's weight bends the crust just beyond it down into a foreland
+  // basin (on either plate), where rivers gather and lakes and inland seas form.
+  let reach = uplift.slice();
+  for (let pass = 0; pass < FLEX_REACH; pass++) {
+    const next = reach.slice();
+    for (let i = 0; i < n; i++) {
+      for (let k = off[i], e = off[i + 1]; k < e; k++) next[i] = Math.max(next[i], reach[list[k]] * 0.7);
+    }
+    reach = next;
+  }
   for (let i = 0; i < n; i++) {
     if (uplift[i] > 0) elev[i] += uplift[i] * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+    else if (reach[i] > 0 && isBuoyant(rock[i])) elev[i] -= FLEX_RATIO * reach[i];
   }
+
+  buckle(state, plates, bmap);
 
   // 5. Oceanic crust cools, densifies and sinks toward abyssal depth everywhere
   //    except where it was just created or is being consumed. (Exempting every
@@ -505,5 +542,58 @@ function classifyBoundaries(state: WorldState, plates: Plate[], rank: Float64Arr
     } else {
       bmap.type[i] = BoundaryType.Transform;
     }
+  }
+}
+
+/**
+ * Plates are not perfectly rigid: a plate squeezed at its convergent boundaries
+ * buckles into gentle folds (basins and swells hundreds of km across) that trap
+ * lakes and steer rivers. The fold pattern is fixed in the plate's own frame, so
+ * it travels with the plate instead of smearing into streaks; it grows with the
+ * plate's compression (convergence along its edges per sqrt(area)) and averages
+ * to zero, so it moves rock around without adding any.
+ */
+export function buckle(state: WorldState, plates: Plate[], bmap: BoundaryMap): void {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const pos = grid.positions;
+  const plate = state.plateId;
+  const P = plates.length;
+  const squeeze = new Float64Array(P);
+  const size = new Float64Array(P);
+  for (let i = 0; i < n; i++) {
+    size[plate[i]]++;
+    if (bmap.type[i] === BoundaryType.Convergent && bmap.convergence[i] > 0) squeeze[plate[i]] += bmap.convergence[i];
+  }
+  for (const p of plates) {
+    if (squeeze[p.id] <= 0) continue;
+    if (!p.folds) {
+      const rng = mulberry32(deriveSeed(state.seed, 900 + p.id));
+      const f = new Float64Array(FOLD_WAVES * 5);
+      for (let k = 0; k < FOLD_WAVES; k++) {
+        const [dx, dy, dz] = randomUnitVector(rng);
+        const cells = FOLD_MIN_CELLS + rng() * (FOLD_MAX_CELLS - FOLD_MIN_CELLS);
+        const w = (2 * Math.PI) / (cells * grid.spacing);
+        f.set([dx * w, dy * w, dz * w, rng() * 2 * Math.PI, 1 / FOLD_WAVES], k * 5);
+      }
+      p.folds = f;
+    }
+  }
+  const elev = state.elevation;
+  const rock = state.rockType;
+  for (let i = 0; i < n; i++) {
+    const p = plates[plate[i]];
+    if (!p?.folds || !isBuoyant(rock[i])) continue;
+    const amount = BUCKLE_RATE * (squeeze[p.id] / Math.sqrt(size[p.id]));
+    // World position -> plate frame (frame is plate -> world, so apply its transpose).
+    const F = p.frame;
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    const lx = F[0] * x + F[3] * y + F[6] * z;
+    const ly = F[1] * x + F[4] * y + F[7] * z;
+    const lz = F[2] * x + F[5] * y + F[8] * z;
+    const f = p.folds;
+    let fold = 0;
+    for (let k = 0; k < f.length; k += 5) fold += f[k + 4] * Math.sin(f[k] * lx + f[k + 1] * ly + f[k + 2] * lz + f[k + 3]);
+    elev[i] += amount * fold;
   }
 }

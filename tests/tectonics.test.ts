@@ -1,7 +1,7 @@
 import { test, assert } from './harness.ts';
 import { generateWorld } from '../src/generation/index.ts';
 import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
-import { stepTectonics, OROGEN_WIDTH } from '../src/core/plates.ts';
+import { stepTectonics, OROGEN_WIDTH, buckle, createBoundaryMap } from '../src/core/plates.ts';
 import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
 import { totalSubsurface } from '../src/core/world.ts';
 
@@ -184,4 +184,43 @@ test('many cracks drive the motion: each plate is pushed by several cracks, not 
     // And every plate actually moves.
     assert(plates.every((p) => p.angularSpeed > 0), 'every plate moves');
   }
+});
+
+test('squeezed plates buckle into folds that average out and travel with the plate', () => {
+  const params = { ...DEFAULT_PARAMS, seed: 42 };
+  const s = generateWorld(params);
+  const plates = triggerCatastrophe(s, params);
+  const n = s.grid.cellCount;
+  // Squeeze plate 0 only, along its first few cells.
+  const bmap = createBoundaryMap(n);
+  let squeezed = 0;
+  for (const i of plates[0].cells) if (squeezed++ < 40) { bmap.type[i] = BoundaryType.Convergent; bmap.convergence[i] = 0.2; }
+  const before = s.elevation.slice();
+  for (let t = 0; t < 60; t++) buckle(s, plates, bmap);
+  let sum = 0, sq = 0, cnt = 0, others = 0;
+  for (let i = 0; i < n; i++) {
+    const d = s.elevation[i] - before[i];
+    if (s.plateId[i] === 0 && s.rockType[i] !== RockType.Oceanic) { sum += d; sq += d * d; cnt++; }
+    else if (d !== 0) others++;
+  }
+  const mean = sum / cnt, std = Math.sqrt(sq / cnt - mean * mean);
+  console.log(`      fold relief on the squeezed plate: ±${std.toFixed(0)} m (mean shift ${mean.toFixed(0)} m)`);
+  assert(others === 0, 'only the squeezed plate buckles');
+  assert(std > 100, 'folds should build real relief');
+  assert(Math.abs(mean) < 0.35 * std, 'folds move rock around rather than lifting the plate');
+  // The fold field lives in the plate frame: rotate the plate and the pattern moves with it.
+  const p = plates[0];
+  const k = p.folds!;
+  const at = (x: number, y: number, z: number) => {
+    const F = p.frame;
+    const lx = F[0] * x + F[3] * y + F[6] * z, ly = F[1] * x + F[4] * y + F[7] * z, lz = F[2] * x + F[5] * y + F[8] * z;
+    let f = 0;
+    for (let j = 0; j < k.length; j += 5) f += k[j + 4] * Math.sin(k[j] * lx + k[j + 1] * ly + k[j + 2] * lz + k[j + 3]);
+    return f;
+  };
+  const f0 = at(0.6, 0.0, 0.8);
+  const a = 0.3, c = Math.cos(a), sn = Math.sin(a);
+  p.frame = Float64Array.of(c, -sn, 0, sn, c, 0, 0, 0, 1); // plate turned by 0.3 rad about z
+  const f1 = at(0.6 * c - 0.0 * sn, 0.6 * sn + 0.0 * c, 0.8); // same crust, moved with the plate
+  assert(Math.abs(f0 - f1) < 1e-9, 'fold pattern travels with the plate');
 });
