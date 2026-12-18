@@ -24,6 +24,8 @@ Files:
   erosion.ts     stepErosion(state, eraPhase, order?)
   atmosphere.ts  solarInsolation, dailyInsolation, annualInsolation, stepAtmosphere,
                  assignBiomes, whittaker, orographicLift
+  impacts.ts     impact (crater bowl + rim + central peak + ejecta, magma, impactWinter),
+                 IMPACT_SIZES; the pipeline decays impactWinter by WINTER_DECAY per tick
   ocean.ts       computeCurrents (zonal wind + gyre boundary currents + upwelling),
                  stepOcean (SST advection -> anomaly, blown inland), inwardDirections
 Deviations from the original plan (with reasons):

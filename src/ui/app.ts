@@ -5,6 +5,7 @@ import { GlobeRenderer } from '../rendering/globe.ts';
 import { exportMap, MAP_STYLES, MAP_WIDTH, type MapStyleId } from '../rendering/map2d.ts';
 import { PROJECTIONS, getProjection, type ProjectionId } from '../rendering/projections.ts';
 import { upsample, type Upsampled } from '../rendering/raster.ts';
+import { IMPACT_SIZE_NAMES, type ImpactRecord, type ImpactSize } from '../core/impacts.ts';
 import type { GlobeColorMode } from '../rendering/colors.ts';
 import { subdivide } from '../core/icosphere.ts';
 import { deserializeWorldState, serializeWorldState, cloneWorldState, type WorldState } from '../core/world.ts';
@@ -21,7 +22,17 @@ const ERA_LABELS: Record<string, string> = {
   'climate-lock': 'Climate lock',
   'river-maturation': 'River maturation',
   'biome-assignment': 'Biome assignment',
+  'deep-time': 'Deep time',
+  'impact-aftermath': 'Impact aftermath',
 };
+
+const SIZE_LABELS: Record<ImpactSize, string> = { small: 'Small', large: 'Large', cataclysmic: 'Cataclysmic' };
+
+function describeImpact(r: ImpactRecord): string {
+  const lat = `${Math.abs(r.lat).toFixed(0)}°${r.lat >= 0 ? 'N' : 'S'}`;
+  const lon = `${Math.abs(r.lon).toFixed(0)}°${r.lon >= 0 ? 'E' : 'W'}`;
+  return `☄ ${SIZE_LABELS[r.size].toLowerCase()} meteor struck ${r.ocean ? 'the ocean' : 'land'} at ${lat} ${lon} (year ${r.year})`;
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -80,6 +91,31 @@ export function startApp(root: HTMLElement): void {
   exportBtn.type = 'button';
   exportBtn.disabled = true;
   panel.append(exportBtn);
+
+  // After the run: keep the world going.
+  const after = el('div', 'after-run');
+  after.append(el('div', 'section-title', 'Keep the world going'));
+  const extendBtn = el('button', 'secondary', 'Run another era');
+  extendBtn.type = 'button';
+  const meteorRow = el('div', 'meteor-row');
+  const sizeSel = el('select');
+  sizeSel.title = 'Meteor size';
+  for (const sz of IMPACT_SIZE_NAMES) {
+    const o = el('option', '', SIZE_LABELS[sz]);
+    o.value = sz;
+    sizeSel.append(o);
+  }
+  sizeSel.value = 'large';
+  const aimBtn = el('button', 'secondary', 'Aim meteor');
+  aimBtn.type = 'button';
+  aimBtn.title = 'Then click the globe where it should strike';
+  const randomBtn = el('button', 'secondary icon', '🎲');
+  randomBtn.type = 'button';
+  randomBtn.title = 'Strike a random spot';
+  meteorRow.append(sizeSel, aimBtn, randomBtn);
+  const hint = el('div', 'hint');
+  after.append(extendBtn, meteorRow, hint);
+  panel.append(after);
   root.append(panel);
 
   // Progress (bottom).
@@ -89,7 +125,8 @@ export function startApp(root: HTMLElement): void {
   const fill = el('div', 'fill');
   bar.append(fill);
   const stats = el('div', 'stats');
-  progress.append(label, bar, stats);
+  const events = el('div', 'events');
+  progress.append(label, bar, stats, events);
   root.append(progress);
 
   // Map studio overlay: live preview with style, projection and title options.
@@ -152,16 +189,25 @@ export function startApp(root: HTMLElement): void {
       label.textContent = 'Pre-event world — supercontinent under the canopy';
       return;
     }
+    if (msg.type === 'impact') {
+      events.textContent = describeImpact(msg.record);
+      return;
+    }
     if (msg.type === 'progress') {
       const state = deserializeWorldState(msg.state);
-      const pct = (msg.era / msg.totalEras) * 100;
-      fill.style.width = `${pct}%`;
-      label.textContent = `Era ${msg.era}/${msg.totalEras} · ${ERA_LABELS[msg.eraName] ?? msg.eraName}`;
+      // Index of the era in progress (a finished era reports itself as completed).
+      const current = msg.kind === 'era' ? msg.era - 1 : msg.era;
+      const frac = (current + msg.eraTick / msg.eraTicks) / msg.totalEras;
+      fill.style.width = `${Math.min(100, frac * 100)}%`;
+      label.textContent = `Era ${current + 1}/${msg.totalEras} · ${ERA_LABELS[msg.eraName] ?? msg.eraName}`;
       const s = msg.stats;
       stats.textContent =
         `sea level ${s.seaLevel.toFixed(0)} m · land ${(s.landFraction * 100).toFixed(1)}% · ` +
-        `highest peak ${s.maxElevation.toFixed(0)} m · eruptions ${s.eruptions} · ${(s.elapsedMs / 1000).toFixed(1)} s`;
-      if (msg.era < msg.totalEras) {
+        `highest peak ${s.maxElevation.toFixed(0)} m · eruptions ${s.eruptions}` +
+        (s.impacts ? ` · meteors ${s.impacts}` : '') +
+        ` · ${(s.elapsedMs / 1000).toFixed(1)} s`;
+      if (msg.newImpacts.length) events.textContent = msg.newImpacts.map(describeImpact).join(' · ');
+      if (!msg.final) {
         // Keep a copy for re-coloring, then hand the buffers back (ping/pong).
         globe.update(cloneWorldState(state));
         const { data, transfer } = serializeWorldState(state);
@@ -169,8 +215,7 @@ export function startApp(root: HTMLElement): void {
       } else {
         globe.update(state);
         finalState = state;
-        exportBtn.disabled = false;
-        if (modeSelect.value === 'elevation') {
+        if (modeSelect.value === 'elevation' && msg.eraName === 'biome-assignment') {
           modeSelect.value = 'biome';
           globe.setMode('biome');
         }
@@ -180,13 +225,19 @@ export function startApp(root: HTMLElement): void {
     if (msg.type === 'done') {
       running = false;
       setFormEnabled(form, true);
+      setAfterRunEnabled(!!finalState);
       label.textContent += ` · finished in ${(msg.elapsedMs / 1000).toFixed(1)} s`;
-      if (query.has('export')) openStudio();
+      const auto = query.get('impact') as ImpactSize | null;
+      if (auto && IMPACT_SIZE_NAMES.includes(auto) && !autoImpactDone) {
+        autoImpactDone = true;
+        continueWith('impact', auto);
+      } else if (query.has('export')) openStudio();
       return;
     }
     if (msg.type === 'error') {
       running = false;
       setFormEnabled(form, true);
+      setAfterRunEnabled(!!finalState);
       label.textContent = 'Simulation failed';
       stats.textContent = msg.message.split('\n')[0];
       console.error(msg.message);
@@ -195,20 +246,69 @@ export function startApp(root: HTMLElement): void {
   worker.onerror = (e) => {
     running = false;
     setFormEnabled(form, true);
+    setAfterRunEnabled(!!finalState);
     label.textContent = 'Worker error';
     stats.textContent = e.message;
   };
+
+  let autoImpactDone = false;
+  const setAfterRunEnabled = (on: boolean) => {
+    for (const c of [exportBtn, extendBtn, sizeSel, aimBtn, randomBtn]) c.disabled = !on;
+    if (!on) cancelAim();
+  };
+  const cancelAim = () => {
+    globe.onPick = null;
+    canvas.classList.remove('aiming');
+    aimBtn.classList.remove('armed');
+    hint.textContent = '';
+  };
+
+  /** Hand the finished world back to the worker for another era or a meteor strike. */
+  const continueWith = (kind: 'extend' | 'impact', size?: ImpactSize, at?: [number, number, number]) => {
+    if (running || !finalState) return;
+    const state = finalState;
+    // The globe keeps its own copy: the buffers are about to be transferred away.
+    globe.update(cloneWorldState(state));
+    finalState = null;
+    running = true;
+    setFormEnabled(form, false);
+    setAfterRunEnabled(false);
+    events.textContent = '';
+    const { data, transfer } = serializeWorldState(state);
+    if (kind === 'extend') send({ type: 'extend', state: data }, transfer);
+    else send({ type: 'impact', state: data, size: size ?? 'large', at }, transfer);
+  };
+  extendBtn.addEventListener('click', () => continueWith('extend'));
+  randomBtn.addEventListener('click', () => continueWith('impact', sizeSel.value as ImpactSize));
+  aimBtn.addEventListener('click', () => {
+    if (globe.onPick) { cancelAim(); return; }
+    globe.onPick = (p) => {
+      cancelAim();
+      continueWith('impact', sizeSel.value as ImpactSize, p);
+    };
+    canvas.classList.add('aiming');
+    aimBtn.classList.add('armed');
+    hint.textContent = 'Click the globe where the meteor should strike (Esc to cancel)';
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && globe.onPick) cancelAim();
+  });
 
   const start = () => {
     if (running) return;
     runParams = getParams(form);
     running = true;
     finalState = null;
-    exportBtn.disabled = true;
+    setAfterRunEnabled(false);
     setFormEnabled(form, false);
     fill.style.width = '0%';
-    label.textContent = 'Era 0/7 · The canopy breaks…';
+    label.textContent = 'Era 1/7 · The canopy breaks…';
     stats.textContent = '';
+    events.textContent = '';
+    if (modeSelect.value === 'biome') {
+      modeSelect.value = 'elevation';
+      globe.setMode('elevation');
+    }
     send({ type: 'start', params: runParams });
   };
   form.addEventListener('submit', (e) => {
@@ -293,6 +393,7 @@ export function startApp(root: HTMLElement): void {
   });
 
   Object.assign(window, { __globe: globe });
+  setAfterRunEnabled(false);
   requestPreview();
   if (query.has('run')) start();
 }

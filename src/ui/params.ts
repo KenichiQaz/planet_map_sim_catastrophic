@@ -26,10 +26,14 @@ const RANGES: RangeSpec[] = [
   },
   { key: 'canopyWaterMass', label: 'Canopy water', min: 0, max: 0.3, step: 0.01, value: 0.15, format: (v) => v.toFixed(2) },
   { key: 'tectonicSpeedMultiplier', label: 'Tectonic speed', min: 1, max: 100, step: 1, value: 50, format: (v) => `${v}` },
+  { key: 'meteorFrequency', label: 'Meteor showers', min: 0, max: 3, step: 0.5, value: 1, format: (v) => (v === 0 ? 'off' : `×${v.toFixed(1)}`) },
 ];
 
+/** A random seed for the dice button: 0–999 999, easy to read and share. */
 export function randomSeed(): number {
-  return Date.now() % 2147483647;
+  const v = new Uint32Array(1);
+  crypto.getRandomValues(v);
+  return v[0] % 1_000_000;
 }
 
 export function buildParamsForm(container: HTMLElement, initial: Partial<SimParams> = {}): HTMLFormElement {

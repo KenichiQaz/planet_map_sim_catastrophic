@@ -8,6 +8,7 @@ import './erosion.test.ts';
 import './climate.test.ts';
 import './pipeline.test.ts';
 import './raster.test.ts';
+import './impacts.test.ts';
 
 declare const process: { argv: string[]; exit(code: number): never };
 

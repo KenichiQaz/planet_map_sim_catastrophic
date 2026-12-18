@@ -184,7 +184,7 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
   const blend = state.canopyActive ? 0 : state.canopyCollapseProgress;
   for (let i = 0; i < n; i++) {
     const t = tm + (T[i] - tm) * shock;
-    state.temperature[i] = state.uniformTemperature + (t - state.uniformTemperature) * blend;
+    state.temperature[i] = state.uniformTemperature + (t - state.uniformTemperature) * blend - state.impactWinter;
   }
   const temp = state.temperature;
 

@@ -60,6 +60,8 @@ export interface SimParams {
   canopyWaterMass: number;
   tectonicSpeedMultiplier: number;
   eraCount: number;
+  /** Random meteor strikes during the eras: 0 = none, 1 = a few per run, 3 = frequent. */
+  meteorFrequency: number;
 }
 
 export const DEFAULT_PARAMS: SimParams = {
@@ -70,4 +72,5 @@ export const DEFAULT_PARAMS: SimParams = {
   canopyWaterMass: 0.15,
   tectonicSpeedMultiplier: 50,
   eraCount: 7,
+  meteorFrequency: 1,
 };

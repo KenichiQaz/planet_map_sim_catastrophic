@@ -2,7 +2,7 @@
 
 A browser planet simulator that breaks a world apart and exports what is left as a fantasy map.
 
-A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. The result is exported as a 4096×2048 parchment-style map.
+A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. Ocean currents and mountains shape the climate, meteors can strike at any time, and the result is exported as a 4096×2048 map in one of four styles and five projections.
 
 **[▶ Try it in your browser](https://kenichiqaz.github.io/planet_map_sim_catastrophic/)**: no install needed.
 
@@ -23,10 +23,12 @@ A water canopy collapses, the supercontinent fractures into plates, and fountain
 
 ## Features
 
-- **Physically motivated pipeline.** It simulates plate tectonics, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, rain shadows and Whittaker biomes.
+- **Physically motivated pipeline.** It simulates plate tectonics, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, wind-driven ocean gyres with coastal upwelling, mountains that block and dry the wind (rain shadows, föhn), and Whittaker biomes.
 - **Deterministic.** The same seed and parameters always produce the same planet.
-- **Fast.** A full seven-era run takes about 4–5 seconds on a 10,242-cell icosphere, inside a Web Worker, so the UI never blocks.
-- **Interactive globe.** WebGL2 renders the planet live after every era. You can view it by elevation, biome, temperature, precipitation or plate.
+- **Fast.** A full seven-era run takes about 6–7 seconds on a 10,242-cell icosphere, inside a Web Worker, so the UI never blocks.
+- **Interactive globe.** WebGL2 renders the planet live every 5 ticks, so you watch continents drift. You can view it by elevation, biome, temperature, precipitation or plate.
+- **Keep the world going.** After a run you can add another era of deep time, or aim a meteor (small, large or cataclysmic) by clicking the globe. Impacts dig craters with rims and central peaks, throw out ejecta, trigger volcanism and cause an impact winter. Random strikes also happen during the eras.
+- **Map studio.** Preview the map before downloading it, in parchment, atlas, satellite or ink style, on an equirectangular, Mercator, Equal Earth, Mollweide or twin-hemisphere projection, with or without the title cartouche.
 - **Map export.** The map is rendered at 163,842-cell resolution, with hillshading, hachured mountains, contour lines, rivers, lakes and a parchment texture.
 - **Zero runtime dependencies.** It uses plain TypeScript, raw WebGL2 and Canvas 2D. The only dev dependencies are Vite and TypeScript.
 - **Proven invariants.** The core conservation and drainage rules are stated as laws and machine-checked in [Bend](#formal-verification-with-bend).
@@ -65,6 +67,7 @@ To build for production, run `npm run build`. The static site goes to `dist/`, a
 | Subsurface water | ×0.5–×2 | ×1.0 | Water released by the fountains, which sets how deep the flood is. |
 | Canopy water | 0–0.3 | 0.15 | Water mass of the collapsing canopy. |
 | Tectonic speed | 1–100 | 50 | Scales plate motion in every era. |
+| Meteor showers | off–×3 | ×1.0 | How often random meteors strike during the run (about three per run at ×1). |
 
 The simulation keeps at least about 25% of the surface dry, even at extreme settings.
 
@@ -77,7 +80,11 @@ You can link to a specific run, or automate one, with query parameters:
 | `?seed=42` | Preset the seed |
 | `?tilt=23.5` | Preset the axial tilt |
 | `?run` | Start the simulation on load |
-| `?export` | Render the map when the run finishes |
+| `?export` | Open the map studio when the run finishes |
+| `?style=atlas` | Studio style: `parchment`, `atlas`, `satellite` or `ink` |
+| `?projection=mollweide` | Studio projection: `equirectangular`, `mercator`, `equal-earth`, `mollweide` or `hemispheres` |
+| `?title=off` | Export without the title cartouche |
+| `?impact=large` | Strike a `small`, `large` or `cataclysmic` meteor when the run finishes |
 
 For example, [`?seed=42&tilt=23.5&run&export`](https://kenichiqaz.github.io/planet_map_sim_catastrophic/?seed=42&tilt=23.5&run&export) reproduces the map at the top of this page.
 
@@ -97,15 +104,17 @@ The simulation advances in ticks, grouped into seven eras. Each era has its own 
 
 Each tick runs these steps in order:
 
-canopy collapse → fountains → tectonics → volcanism → hydrology → erosion → atmosphere
+canopy collapse → fountains → (meteor) → tectonics → volcanism → hydrology → erosion → atmosphere (with ocean currents)
+
+After the run, *Run another era* adds 100 ticks of slow drift and full erosion (deep time), and a meteor strike is followed by a 30-tick aftermath era.
 
 The pipeline is a pure TypeScript generator (`worker/pipeline.ts`). The Web Worker and the Node test suite run exactly the same code. World state is stored as column-oriented `Float32Array`s, which are handed between the worker and the main thread without copying.
 
 The map export takes the final state and does the following:
 
 1. Upsamples it from the 10,242-cell simulation grid to a 163,842-cell grid.
-2. Projects it to equirectangular coordinates.
-3. Draws the layers: biome colors with a domain-warped boundary, hillshade, contours (marching squares), hachures, rivers whose width grows with flow, coastlines and the parchment finish.
+2. Projects it with the chosen projection.
+3. Draws the layers: biome colors with a domain-warped boundary, hillshade, contours (marching squares), hachures, rivers whose width grows with flow, coastlines and the style's finish.
 
 ## Project structure
 

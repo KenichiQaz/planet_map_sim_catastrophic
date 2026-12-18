@@ -47,6 +47,8 @@ export interface WorldScalars {
   /** 0-based index of the era currently running. */
   eraIndex: number;
   seed: number;
+  /** Global cooling (°C) from impact dust; decays each tick. */
+  impactWinter: number;
 }
 
 export interface WorldState extends CellBuffers, WorldScalars {
@@ -77,6 +79,7 @@ export function createWorldState(grid: IcoGrid): WorldState {
     initialSubsurfaceVolume: 0,
     eraIndex: 0,
     seed: 0,
+    impactWinter: 0,
   };
 }
 
@@ -101,6 +104,7 @@ export function scalarsOf(s: WorldState): WorldScalars {
     initialSubsurfaceVolume: s.initialSubsurfaceVolume,
     eraIndex: s.eraIndex,
     seed: s.seed,
+    impactWinter: s.impactWinter,
   };
 }
 

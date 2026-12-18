@@ -151,13 +151,53 @@ export class GlobeRenderer {
     gl.bindVertexArray(null);
   }
 
+  /** Called with the unit vector under a click (not a drag) when set. */
+  onPick: ((p: [number, number, number]) => void) | null = null;
+  private downX = 0;
+  private downY = 0;
+
+  /** Unit vector on the planet under a client (CSS pixel) position, or null if it misses. */
+  pick(clientX: number, clientY: number): [number, number, number] | null {
+    const r = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    const t = Math.tan(Math.PI / 8); // half of the 45° vertical field of view
+    let dx = nx * t * (r.width / Math.max(1, r.height));
+    let dy = ny * t;
+    let dz = -1;
+    const dl = Math.hypot(dx, dy, dz);
+    dx /= dl; dy /= dl; dz /= dl;
+    // Camera at the origin; unit sphere centred at (0, 0, -distance).
+    const d = this.distance;
+    const b = dz * d;
+    const disc = b * b - (d * d - 1);
+    if (disc < 0) return null;
+    const s = -b - Math.sqrt(disc);
+    const wx = s * dx, wy = s * dy, wz = s * dz + d;
+    // Undo the model rotation R = Rx(pitch)·Ry(yaw): p = Ry(-yaw)·Rx(-pitch)·w.
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const x1 = wx;
+    const y1 = cp * wy + sp * wz;
+    const z1 = -sp * wy + cp * wz;
+    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
+    const x = cy * x1 - sy * z1;
+    const z = sy * x1 + cy * z1;
+    const l = Math.hypot(x, y1, z) || 1;
+    return [x / l, y1 / l, z / l];
+  }
+
   private attachInput(): void {
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => {
       this.dragging = true;
-      this.lastX = e.clientX;
-      this.lastY = e.clientY;
+      this.lastX = this.downX = e.clientX;
+      this.lastY = this.downY = e.clientY;
       c.setPointerCapture(e.pointerId);
+    });
+    c.addEventListener('pointerup', (e) => {
+      if (!this.onPick || Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 5) return;
+      const p = this.pick(e.clientX, e.clientY);
+      if (p) this.onPick(p);
     });
     c.addEventListener('pointermove', (e) => {
       if (!this.dragging) return;

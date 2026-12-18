@@ -137,3 +137,24 @@ form .primary, .panel .export { width: 100%; margin-top: 6px; }
 .studio-title input[type='checkbox'] { accent-color: var(--accent); }
 .studio-title:has(input[type='checkbox']:not(:checked)) input[type='text'] { opacity: 0.4; }
 .studio-status { margin-right: auto; order: -1; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* After the run: extra era and meteor strikes. */
+.after-run { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.after-run .section-title { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.after-run > button { width: 100%; }
+.meteor-row { display: grid; grid-template-columns: 1fr auto auto; gap: 6px; }
+.meteor-row select {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font: inherit;
+}
+.meteor-row .icon { padding: 8px 10px; }
+button.armed { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(216, 165, 90, 0.35) inset; }
+.after-run .hint { font-size: 12px; color: var(--accent); min-height: 0; }
+.after-run .hint:empty { display: none; }
+canvas.globe.aiming { cursor: crosshair; }
+.progress .events { margin-top: 4px; font-size: 12px; color: var(--accent); min-height: 0; }
+.progress .events:empty { display: none; }
