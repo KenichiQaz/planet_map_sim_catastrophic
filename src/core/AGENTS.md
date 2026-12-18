@@ -30,12 +30,24 @@ Files:
                  stepOcean (SST advection -> anomaly, blown inland), inwardDirections
 Deviations from the original plan (with reasons):
   - Extra WorldState attributes: flowDir, precipitation, biome, magmaPressure, windU, windV,
-    slope; extra scalars (canopy progress, eraIndex, seed, ...); hotspots: Float32Array
-  - Plate motion is discrete pull-advection: a plate steps ~0.9 cell spacings once enough
-    rotation accumulates; each cell pulls crust from the back-rotated position (no claim =
+    slope, fracture; extra scalars (canopy progress, eraIndex, seed, ...); hotspots: Float32Array
+  - Plate motion is discrete pull-advection on ONE shared clock: all plates step ~0.9 cell
+    spacings together, on the tick some plate has gathered a full step; a plate joins once it
+    has half a step and carries the remainder (may go negative), so average speeds are exact.
+    Separate per-plate clocks let one plate jump while its neighbor waited. (A continuous
+    sub-cell parcel scheme was tried: on the irregular grid it churned ~20% of cells per tick
+    and eroded coastlines.) Each cell pulls crust from the back-rotated position (no claim =
     new ridge crust at -2000 m, 2+ claims = collision, buoyant crust wins). Advection
     renormalizes subsurface water and sediment totals (resampling would otherwise create
     water — this flooded seed 0 before the fix)
+  - Fracture (not in the plan): at the catastrophe each plate gets a fracture intensity =
+    crack cells (weighted by vented pressure) / sqrt(plate cells), normalized. It sets 55%
+    of the initial plate speed (pressure 15%), and the per-cell `fracture` field (strongest
+    within FRACTURE_FALLOFF_HOPS of the cracks, carried by advection, 0 for new crust)
+    multiplies river and wave erosion by 1 + FRACTURE_ERODIBILITY·fracture
+  - Mountains: continental uplift spreads OROGEN_WIDTH (2) cells inland on the overriding
+    plate (×OROGEN_SPREAD per cell); MAX_STABLE_SLOPE 1.15 (~6 km drop between 220 km cells).
+    One-cell-wide ridges under the old 0.7 limit were flattened to ~3.5 km peaks
   - Oceanic cooling relaxes toward -4500 m at 1.2%/tick of elapsed time, independent of
     plate speed (the plan's 0.5 m/tick never drained the post-flood ocean)
   - flowDir: ocean cells are -1; coastal land cells point at their ocean neighbor so rivers
@@ -59,7 +71,8 @@ Deviations from the original plan (with reasons):
   - Temperature uses daily-mean insolation (handles polar day/night, so high tilt warms the
     poles). The plan's noon formula is kept as solarInsolation(). T = -45 + 0.17·I °C
   - Wind = idealized three-cell circulation shifted with the season + thermal pressure
-    gradient deflected by Coriolis. Precipitation = upwind moisture advection with
+    gradient (from sea-level-equivalent temperature, so cold peaks are not highs)
+    deflected by Coriolis. Precipitation = upwind moisture advection with
     orographic rain-out (rain shadows emerge)
   - Mountains: wind loses up to 85% of its uphill component (WIND_BLOCK_RELIEF) and slows
     with height (WIND_ROUGHNESS_HEIGHT); descending lee air warms (FOEHN_WARMING) and dries

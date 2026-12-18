@@ -30,29 +30,34 @@ test('step7: volcanic arcs beside trenches; hotspot island chains', () => {
     cellsWithinHops(s.grid, i, 3, near);
     if (near.some((j) => trenchAge[j] > 150)) arcPeaks++;
   }
-  // Hotspots: under oceanic crust a plume raises a chain of seamounts/islands well
+  // Hotspots: under open ocean a plume raises a chain of seamounts/islands well
   // above abyssal depth; under a continent (plates may carry one over it) it domes
   // the land instead.
   let chains = 0;
   let oceanic = 0;
   let domes = 0;
+  let continental = 0;
   const hs = s.hotspots;
   for (let h = 0; h < hs.length; h += 3) {
     const c = nearestCell(s.grid, hs[h], hs[h + 1], hs[h + 2]);
     cellsWithinHops(s.grid, c, 6, near);
     if (s.rockType[c] !== RockType.Oceanic) {
+      continental++;
       if (s.elevation[c] > 1500) domes++;
       continue;
     }
+    // Beside a continental margin the chain is carried into the continent edge;
+    // only open-ocean plumes must show a chain.
+    if (near.some((j) => s.rockType[j] !== RockType.Oceanic)) continue;
     oceanic++;
     const raised = near.filter((j) => s.rockType[j] === RockType.Oceanic && s.elevation[j] > -1500).length;
     if (raised >= 3) chains++;
   }
-  console.log(`      eruptions ${eruptions}, arc peaks >1500m near trenches ${arcPeaks}, oceanic hotspot chains ${chains}/${oceanic}, continental domes ${domes}/${hs.length / 3 - oceanic}`);
+  console.log(`      eruptions ${eruptions}, arc peaks >1500m near trenches ${arcPeaks}, oceanic hotspot chains ${chains}/${oceanic}, continental domes ${domes}/${continental}`);
   assert(eruptions > 50, `too few eruptions (${eruptions})`);
   assert(arcPeaks > 20, `too few arc peaks (${arcPeaks})`);
   assert(hs.length / 3 >= 3 && hs.length / 3 <= 6, 'hotspot count');
-  assert(oceanic >= 1, 'no hotspot left under oceanic crust');
+  assert(oceanic >= 1, 'no hotspot left under open ocean');
   assert(chains === oceanic, `oceanic hotspot chains ${chains}/${oceanic}`);
-  assert(domes === hs.length / 3 - oceanic, `continental hotspot domes ${domes}`);
+  assert(domes === continental, `continental hotspot domes ${domes}/${continental}`);
 });

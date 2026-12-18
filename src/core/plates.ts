@@ -21,7 +21,7 @@ export class Plate {
   cells: Set<number>;
   age: number;
   type: 'continental' | 'oceanic';
-  /** Rotation accumulated since the plate's last discrete step (radians). */
+  /** Rotation gathered toward the next shared step (radians; may be slightly negative). */
   pendingAngle: number;
 
   constructor(id: number, velocity: Vec3, type: 'continental' | 'oceanic') {
@@ -62,10 +62,13 @@ export const OCEAN_COOLING_RATE = 0.012; // fraction toward ABYSSAL_DEPTH per ti
 export const TRENCH_DEPTH = -7000;
 export const SUBDUCTION_RATE = 300;
 export const OROGENY_RATE = 260;
-export const MAX_OROGENIC_HEIGHT = 7500;
+export const MAX_OROGENIC_HEIGHT = 9000;
 export const RIFT_RATE = 150;
 export const ARC_RATE = 0.15; // ocean–ocean arc uplift, as a fraction of OROGENY_RATE
 export const ARC_CREST = -1000; // tectonic uplift alone keeps island arcs submarine
+/** Cells inland over which continental uplift spreads, and the share kept per cell. */
+export const OROGEN_WIDTH = 2;
+export const OROGEN_SPREAD = 0.6;
 export const COLLISION_THICKENING = 0.3; // fraction of the consumed continent's height added
 export const FRICTION_START = 0.001;
 export const FRICTION_END = 0.02;
@@ -125,21 +128,28 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
     p.age += dt;
   }
 
-  // 2. Discrete plate steps.
+  // 2. Discrete plate steps on one shared clock. All plates step together, on the
+  //    tick the fastest plate has gathered a full step; a slower plate joins a step
+  //    once it has gathered at least half of one and carries the rest (positive or
+  //    negative) to the next, so its average speed is exact. (Separate clocks let
+  //    one plate jump while its neighbor waited, opening and closing false gaps.)
   if (dt > 0) {
     const stepAngle = grid.spacing * STEP_FRACTION;
     const inverse: (Float64Array | null)[] = new Array(plates.length).fill(null);
     let anyMove = false;
+    let due = false;
     for (const p of plates) {
+      if (p.angularSpeed <= 0) continue;
+      p.pendingAngle = Math.min(p.pendingAngle + p.angularSpeed * dt, stepAngle * 2);
+      if (p.pendingAngle >= stepAngle) due = true;
+    }
+    for (const p of due ? plates : []) {
       const w = p.angularSpeed;
-      if (w <= 0) continue;
-      p.pendingAngle = Math.min(p.pendingAngle + w * dt, stepAngle * 2);
-      if (p.pendingAngle >= stepAngle) {
-        p.pendingAngle -= stepAngle;
-        const axis: Vec3 = [p.velocity[0] / w, p.velocity[1] / w, p.velocity[2] / w];
-        inverse[p.id] = rotationMatrix(axis, -stepAngle);
-        anyMove = true;
-      }
+      if (w <= 0 || p.pendingAngle < stepAngle / 2) continue;
+      p.pendingAngle -= stepAngle;
+      const axis: Vec3 = [p.velocity[0] / w, p.velocity[1] / w, p.velocity[2] / w];
+      inverse[p.id] = rotationMatrix(axis, -stepAngle);
+      anyMove = true;
     }
     if (anyMove) {
       advect(state, inverse, bmap);
@@ -153,6 +163,11 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
   // 4. Boundary processes.
   const elev = state.elevation;
   const rock = state.rockType;
+  // Orogenic belts are broad: continental uplift at a convergent boundary also
+  // raises the overriding plate's crust up to OROGEN_WIDTH cells inland (fading),
+  // so ranges are wide enough to stand high instead of one-cell ridges that slope
+  // collapse flattens.
+  const uplift = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const t = bmap.type[i];
     if (t === BoundaryType.Convergent) {
@@ -160,10 +175,10 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       if (bmap.subducting[i]) {
         elev[i] = Math.max(TRENCH_DEPTH, elev[i] - SUBDUCTION_RATE * conv);
       } else if (bmap.collision[i]) {
-        elev[i] += 1.3 * OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+        uplift[i] = Math.max(uplift[i], 1.3 * OROGENY_RATE * conv);
       } else if (bmap.overriding[i]) {
         if (isBuoyant(rock[i])) {
-          elev[i] += OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+          uplift[i] = Math.max(uplift[i], OROGENY_RATE * conv);
         } else if (elev[i] < ARC_CREST) {
           // Ocean–ocean: a submarine arc ridge. Islands come from volcanism, not
           // here (a continuous arc drew every boundary as a straight shallow line).
@@ -174,6 +189,24 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       // Continental rifting: the crust thins and sags into a rift valley.
       elev[i] = Math.max(-600, elev[i] + RIFT_RATE * bmap.convergence[i]);
     }
+  }
+
+  // Spread uplift inland over the same plate's buoyant crust, then apply it.
+  const off = grid.nbrOffsets;
+  const list = grid.nbrList;
+  for (let pass = 0; pass < OROGEN_WIDTH; pass++) {
+    const next = uplift.slice();
+    for (let i = 0; i < n; i++) {
+      if (!isBuoyant(rock[i]) || bmap.subducting[i]) continue;
+      for (let k = off[i], e = off[i + 1]; k < e; k++) {
+        const j = list[k];
+        if (state.plateId[j] === state.plateId[i]) next[i] = Math.max(next[i], uplift[j] * OROGEN_SPREAD);
+      }
+    }
+    uplift.set(next);
+  }
+  for (let i = 0; i < n; i++) {
+    if (uplift[i] > 0) elev[i] += uplift[i] * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
   }
 
   // 5. Oceanic crust cools, densifies and sinks toward abyssal depth everywhere
@@ -202,8 +235,10 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   const sed = state.sediment;
   const press = state.subsurfacePressure;
   const magma = state.magmaPressure;
+  const frac = state.fracture;
 
   const nPlate = new Float32Array(n);
+  const nFrac = new Float32Array(n); // new crust is unbroken (0)
   const nElev = new Float32Array(n);
   const nRock = new Float32Array(n);
   const nSed = new Float32Array(n);
@@ -283,6 +318,7 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
     nSed[i] = sed[jw];
     nPress[i] = press[jw];
     nMagma[i] = magma[jw];
+    nFrac[i] = frac[jw];
 
     for (let c = 0; c < claims; c++) {
       if (c === w) continue;
@@ -311,6 +347,7 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   sed.set(nSed);
   press.set(nPress);
   magma.set(nMagma);
+  frac.set(nFrac);
 }
 
 function conserve(before: Float32Array, after: Float32Array): void {

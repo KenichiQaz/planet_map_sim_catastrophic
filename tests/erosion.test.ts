@@ -49,3 +49,22 @@ test('step8: erosion lowers peaks ≥10%, forms alluvial fans, caps slopes < 60�
   assert(slope1 < 60, `max slope ${slope1}°`);
   assert(fans > 10, `alluvial fans ${fans}`);
 });
+
+test('shattered crust erodes faster than intact crust', () => {
+  const a = tectonicWorld().state;
+  stepHydrology(a);
+  const b = { ...a, elevation: a.elevation.slice(), sediment: a.sediment.slice(), slope: a.slope.slice(), fracture: a.fracture.slice() };
+  a.fracture.fill(0);
+  b.fracture.fill(1);
+  const before = a.elevation.slice();
+  stepErosion(a, 1);
+  stepErosion(b, 1);
+  let lostA = 0, lostB = 0;
+  for (let i = 0; i < before.length; i++) {
+    if (before[i] < a.seaLevel) continue;
+    lostA += Math.max(0, before[i] - a.elevation[i]);
+    lostB += Math.max(0, before[i] - b.elevation[i]);
+  }
+  console.log(`      land lowered: intact ${(lostA / 1e3).toFixed(0)} km·cells, shattered ${(lostB / 1e3).toFixed(0)} km·cells`);
+  assert(lostB > 1.5 * lostA, 'fractured crust should erode markedly faster');
+});

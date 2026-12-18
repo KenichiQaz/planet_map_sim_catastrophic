@@ -77,3 +77,53 @@ test('step5: 200 ticks of tectonics move crust, build mountains, open ocean', ()
   assert(high > 20, `no mountains above 2000 m (${high})`);
   assert(highNearConv / high > 0.9, `high terrain away from convergent zones (${highNearConv}/${high})`);
 });
+
+test('plates step together on one shared clock, at their true average speeds', () => {
+  const params = { ...DEFAULT_PARAMS, seed: 7 };
+  const s = generateWorld(params);
+  const plates = triggerCatastrophe(s, params);
+  const fastest = plates.reduce((a, p) => (p.angularSpeed > a.angularSpeed ? p : a));
+  const steps = new Array(plates.length).fill(0);
+  const T = 120;
+  const stepAngle = s.grid.spacing * 0.9;
+  let stray = 0;
+  for (let t = 0; t < T; t++) {
+    const before = plates.map((p) => p.pendingAngle);
+    stepTectonics(s, plates, 1);
+    s.simulationYear++;
+    const moved = plates.map((p, k) => p.pendingAngle < before[k]);
+    moved.forEach((m, k) => { if (m) steps[k]++; });
+    if (moved.some(Boolean)) {
+      // A step fired: every plate that had gathered half a step went with it.
+      plates.forEach((p, k) => { if (!moved[k] && p.angularSpeed > 0 && p.pendingAngle >= stepAngle / 2) stray++; });
+    } else {
+      // No step: nobody had gathered a full one.
+      plates.forEach((p) => { if (p.pendingAngle >= stepAngle) stray++; });
+    }
+    plates.forEach((p) => { if (p.pendingAngle < -stepAngle / 2 - 1e-12) stray++; });
+  }
+  assert(stray === 0, `${stray} plate-ticks broke the shared clock`);
+  console.log(`      steps per plate in ${T} ticks: ${steps.join(' ')}`);
+  assert(steps[fastest.id] > 10, 'the fastest plate should move regularly');
+});
+
+test('more fractured plates move faster; fracture marks the crust along the cracks', () => {
+  const params = { ...DEFAULT_PARAMS, seed: 42 };
+  const s = generateWorld(params);
+  const plates = triggerCatastrophe(s, params);
+  const sum = new Float64Array(plates.length);
+  const cnt = new Float64Array(plates.length);
+  for (let i = 0; i < s.grid.cellCount; i++) { sum[s.plateId[i]] += s.fracture[i]; cnt[s.plateId[i]]++; }
+  const f = plates.map((p) => sum[p.id] / Math.max(1, cnt[p.id]));
+  const w = plates.map((p) => p.angularSpeed);
+  const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+  const mf = mean(f), mw = mean(w);
+  let cov = 0, vf = 0, vw = 0;
+  for (let k = 0; k < plates.length; k++) { cov += (f[k] - mf) * (w[k] - mw); vf += (f[k] - mf) ** 2; vw += (w[k] - mw) ** 2; }
+  const r = cov / Math.sqrt(vf * vw);
+  console.log(`      correlation fracture ~ speed r = ${r.toFixed(2)}`);
+  assert(r > 0.6, 'speed should follow fracture intensity');
+  let max = 0;
+  for (let i = 0; i < s.grid.cellCount; i++) max = Math.max(max, s.fracture[i]);
+  assert(max > 0.9 && max <= 1, `fracture range (max ${max})`);
+});

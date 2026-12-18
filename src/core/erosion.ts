@@ -12,12 +12,14 @@ export const MAX_INCISION_FRACTION = 0.3; // never cut more than this share of t
 export const DEPOSITION_SLOPE = 0.05; // radians; flatter than this, sediment settles
 export const DEPOSITION_RATE = 0.3;
 export const SEDIMENT_RETAIN = 0.3; // share of a cell's load that stays put each tick
-export const MAX_STABLE_SLOPE = 0.7; // radians (~40°) with vertical exaggeration
+export const MAX_STABLE_SLOPE = 1.15; // radians (~66°) with vertical exaggeration: ~6 km of drop between 220 km cells
 export const THERMAL_TRANSFER = 0.25;
 export const THERMAL_PASSES = 2;
 export const WAVE_EROSION_RATE = 0.6; // metres per tick at full phase
 export const COASTAL_BAND = 50; // metres around sea level
 export const SOIL_CREEP = 0.003;
+/** Extra erodibility of fully shattered crust (fracture = 1): rivers and waves cut ×(1 + this). */
+export const FRACTURE_ERODIBILITY = 1.5;
 
 /** Hydraulic + thermal + coastal erosion for one tick. Pass hydrology's order to skip a sort. */
 export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Array): void {
@@ -53,7 +55,7 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
     const drop = elev[i] - base;
     let eroded = 0;
     if (K > 0 && drop > 0) {
-      const power = K * Math.sqrt(acc[i]) * (0.3 + precip[i]);
+      const power = K * Math.sqrt(acc[i]) * (0.3 + precip[i]) * (1 + FRACTURE_ERODIBILITY * state.fracture[i]);
       eroded = Math.min(MAX_INCISION_FRACTION * drop, power * drop);
       elev[i] -= eroded;
     }
@@ -111,7 +113,7 @@ export function stepErosion(state: WorldState, eraPhase: number, order?: Int32Ar
     if (Math.abs(elev[i] - sea) > COASTAL_BAND || acc[i] > RIVER_THRESHOLD * 0.1) continue;
     let coastal = false;
     for (let q = off[i], e = off[i + 1]; q < e; q++) if (elev[list[q]] < sea) { coastal = true; break; }
-    if (coastal) elev[i] -= WAVE_EROSION_RATE * eraPhase;
+    if (coastal) elev[i] -= WAVE_EROSION_RATE * eraPhase * (1 + FRACTURE_ERODIBILITY * state.fracture[i]);
   }
 
   // 4. Soil creep: mass-conserving diffusion. Each land cell sheds material to its

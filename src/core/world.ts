@@ -22,6 +22,7 @@ export const CELL_ATTRIBUTES = [
   'windU', // eastward wind component
   'windV', // northward wind component
   'slope', // radians toward downstream neighbor (with vertical exaggeration)
+  'fracture', // 0..1 how shattered the crust is by the catastrophe (raises erodibility)
 ] as const;
 
 export type CellAttribute = (typeof CELL_ATTRIBUTES)[number];

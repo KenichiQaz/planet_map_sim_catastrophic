@@ -190,8 +190,14 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
 
   // 2. Wind: three-cell circulation following the sun, plus thermal pressure
   //    gradients deflected by Coriolis; mountains block and slow it.
+  // Pressure follows sea-level-equivalent temperature: a peak is cold because it
+  // is high, not because a cold air mass sits there (as on surface pressure maps).
+  const tsl = new Float32Array(n);
   let tmean = 0;
-  for (let i = 0; i < n; i++) tmean += temp[i];
+  for (let i = 0; i < n; i++) {
+    tsl[i] = temp[i] + LAPSE_RATE * Math.max(0, elev[i] - sea);
+    tmean += tsl[i];
+  }
   tmean /= n;
   for (let i = 0; i < n; i++) {
     const px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2];
@@ -200,11 +206,11 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     let [u, v] = zonalWind(latDeg - 0.5 * declDeg);
     // Pressure gradient force: warmer = lower pressure; air flows high -> low.
     basis(px, py, pz, b);
-    const Pi = -(temp[i] - tmean);
+    const Pi = -(tsl[i] - tmean);
     let gx = 0, gy = 0, gz = 0;
     for (let k = off[i], e = off[i + 1]; k < e; k++) {
       const j = list[k];
-      const Pj = -(temp[j] - tmean);
+      const Pj = -(tsl[j] - tmean);
       let dx = pos[j * 3] - px, dy = pos[j * 3 + 1] - py, dz = pos[j * 3 + 2] - pz;
       const dl = Math.hypot(dx, dy, dz) || 1;
       dx /= dl; dy /= dl; dz /= dl;

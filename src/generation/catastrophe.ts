@@ -9,9 +9,11 @@ import type { WorldState } from '../core/world.ts';
 import { CANOPY_PRESSURE, CANOPY_TEMPERATURE } from './canopy.ts';
 import { createNoise } from './noise.ts';
 
-/** Angular speed (rad per tectonic time unit) of the fastest, most pressurized plate. */
+/** Angular speed (rad per tectonic time unit) of the fastest, most fractured plate. */
 export const BASE_ANGULAR_SPEED = 0.009;
 export const CANOPY_COLLAPSE_TICKS = 10;
+/** Hops over which crust shattering fades away from a crack. */
+export const FRACTURE_FALLOFF_HOPS = 4;
 /** Fraction of stored water a crack cell vents per tick (neighbors vent a gaussian share). */
 export const CRACK_DRAIN = 0.25;
 /** Fraction of stored water that migrates one cell toward the nearest crack per tick. */
@@ -94,8 +96,25 @@ export function triggerCatastrophe(state: WorldState, params: SimParams): Plate[
     centroid[p * 3 + 1] += pos[i * 3 + 1];
     centroid[p * 3 + 2] += pos[i * 3 + 2];
   }
-  let maxAvg = 0;
-  for (let p = 0; p < count; p++) maxAvg = Math.max(maxAvg, cnt[p] ? sumP[p] / cnt[p] : 0);
+  // Fracture intensity: crack length per unit plate area, weighted by the water
+  // pressure that burst through those cracks. Smaller, harder-hit plates shatter
+  // more; they move faster and their broken crust erodes faster.
+  const crackP = new Float64Array(count);
+  const crackHops = crackDistances(state);
+  for (let i = 0; i < n; i++) {
+    if (crackHops[i] === 0) crackP[plateId[i]] += 0.5 + state.subsurfacePressure[i] / Math.max(1e-9, maxP);
+  }
+  const fracture = new Float64Array(count);
+  let maxF = 0;
+  for (let p = 0; p < count; p++) {
+    fracture[p] = cnt[p] ? crackP[p] / Math.sqrt(cnt[p]) : 0;
+    maxF = Math.max(maxF, fracture[p]);
+  }
+  for (let p = 0; p < count; p++) fracture[p] = maxF > 0 ? fracture[p] / maxF : 0;
+  // Per cell: the plate's intensity, strongest along the cracks themselves.
+  for (let i = 0; i < n; i++) {
+    state.fracture[i] = fracture[plateId[i]] * (0.4 + 0.6 * Math.exp(-crackHops[i] / FRACTURE_FALLOFF_HOPS));
+  }
 
   for (let p = 0; p < count; p++) {
     let px = centroid[p * 3], py = centroid[p * 3 + 1], pz = centroid[p * 3 + 2];
@@ -118,9 +137,11 @@ export function triggerCatastrophe(state: WorldState, params: SimParams): Plate[
     const ay = pz * tx - px * tz;
     const az = px * ty - py * tx;
     const avg = cnt[p] ? sumP[p] / cnt[p] : 0;
+    let maxAvg = 0;
+    for (let q = 0; q < count; q++) maxAvg = Math.max(maxAvg, cnt[q] ? sumP[q] / cnt[q] : 0);
     const speed =
       BASE_ANGULAR_SPEED *
-      (0.35 + 0.65 * (maxAvg > 0 ? avg / maxAvg : 0)) *
+      (0.3 + 0.55 * fracture[p] + 0.15 * (maxAvg > 0 ? avg / maxAvg : 0)) *
       Math.sqrt(params.subSurfaceWaterMultiplier) *
       (0.85 + 0.3 * rng());
     const velocity: Vec3 = [ax * speed, ay * speed, az * speed];
@@ -208,32 +229,10 @@ export function stepCanopyCollapse(state: WorldState, tick: number): boolean {
 export function stepFountains(state: WorldState): number {
   const grid = state.grid;
   const n = grid.cellCount;
-  const plate = state.plateId;
   const press = state.subsurfacePressure;
 
   // Hop distance to the nearest crack (plate boundary cell).
-  const dist = new Int32Array(n).fill(-1);
-  const queue = new Int32Array(n);
-  let qt = 0;
-  for (let i = 0; i < n; i++) {
-    for (const j of grid.neighbors[i]) {
-      if (plate[j] !== plate[i]) {
-        dist[i] = 0;
-        queue[qt++] = i;
-        break;
-      }
-    }
-  }
-  let qh = 0;
-  while (qh < qt) {
-    const c = queue[qh++];
-    for (const j of grid.neighbors[c]) {
-      if (dist[j] < 0) {
-        dist[j] = dist[c] + 1;
-        queue[qt++] = j;
-      }
-    }
-  }
+  const dist = crackDistances(state);
 
   // Migration toward cracks.
   const delta = new Float32Array(n);
@@ -266,4 +265,34 @@ export function stepFountains(state: WorldState): number {
   }
   state.totalWaterVolume += vented;
   return vented;
+}
+
+/** Hop distance from every cell to the nearest crack (plate boundary cell). */
+export function crackDistances(state: WorldState): Int32Array {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const plate = state.plateId;
+  const dist = new Int32Array(n).fill(-1);
+  const queue = new Int32Array(n);
+  let qt = 0;
+  for (let i = 0; i < n; i++) {
+    for (const j of grid.neighbors[i]) {
+      if (plate[j] !== plate[i]) {
+        dist[i] = 0;
+        queue[qt++] = i;
+        break;
+      }
+    }
+  }
+  let qh = 0;
+  while (qh < qt) {
+    const c = queue[qh++];
+    for (const j of grid.neighbors[c]) {
+      if (dist[j] < 0) {
+        dist[j] = dist[c] + 1;
+        queue[qt++] = j;
+      }
+    }
+  }
+  return dist;
 }
