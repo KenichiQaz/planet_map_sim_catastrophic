@@ -11,7 +11,9 @@ export const S0 = 1361; // W/m²
 export const LAPSE_RATE = 0.0065; // °C per metre
 export const TEMP_OFFSET = -45; // °C at zero insolation
 export const TEMP_PER_WATT = 0.17; // °C per W/m² of annual-mean insolation
-export const SHOCK_FACTOR = 2.5; // post-canopy temperature-gradient amplification (eras 1–2)
+export const SHOCK_FACTOR = 2.5; // post-canopy temperature-gradient amplification
+/** Eras under the shock: catastrophe, rapid tectonics, rift widening (the first 110 ticks). */
+export const SHOCK_ERAS = 3;
 export const PRECIP_TO_MM = 3000; // precipitation index -> mm/year for biome lookup
 export const PRECIP_SMOOTHING = 0.2; // EMA weight of each tick's precipitation
 /** °C of warming per unit of descent in the lee of a range (dry minus moist lapse, per km). */
@@ -177,7 +179,7 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     }
     T = nt;
   }
-  const shock = state.eraIndex <= 1 ? SHOCK_FACTOR : 1;
+  const shock = state.eraIndex < SHOCK_ERAS ? SHOCK_FACTOR : 1;
   let tm = 0;
   for (let i = 0; i < n; i++) tm += T[i];
   tm /= n;

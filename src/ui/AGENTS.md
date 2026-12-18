@@ -20,4 +20,4 @@ Deviations from the original plan (with reasons):
     the supercontinent before running
   - Globe view selector (elevation/biome/temperature/precipitation/plates)
   - Export shows the map in an overlay and downloads it; URL flags ?seed ?tilt ?run ?export
-Verification: in a browser, Run simulation -> 7 eras -> Export map downloads planet-<seed>.png
+Verification: in a browser, Run simulation -> 10 eras -> Export map downloads planet-<seed>.png

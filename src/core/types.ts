@@ -71,6 +71,6 @@ export const DEFAULT_PARAMS: SimParams = {
   subSurfaceWaterMultiplier: 1.0,
   canopyWaterMass: 0.15,
   tectonicSpeedMultiplier: 50,
-  eraCount: 7,
+  eraCount: 10,
   meteorFrequency: 1,
 };

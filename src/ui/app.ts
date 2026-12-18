@@ -17,10 +17,13 @@ import './styles.css';
 const ERA_LABELS: Record<string, string> = {
   'catastrophe': 'Catastrophe',
   'rapid-tectonics': 'Rapid tectonics',
+  'rift-widening': 'Rift widening',
   'flood-recession': 'Flood recession',
   'tectonic-slowdown': 'Tectonic slowdown',
+  'tectonic-settling': 'Tectonic settling',
   'climate-lock': 'Climate lock',
   'river-maturation': 'River maturation',
+  'valley-carving': 'Valley carving',
   'biome-assignment': 'Biome assignment',
   'deep-time': 'Deep time',
   'impact-aftermath': 'Impact aftermath',
@@ -307,7 +310,7 @@ export function startApp(root: HTMLElement): void {
     setAfterRunEnabled(false);
     setFormEnabled(form, false);
     fill.style.width = '0%';
-    label.textContent = 'Era 1/7 · The canopy breaks…';
+    label.textContent = `Era 1/${runParams.eraCount} · The canopy breaks…`;
     stats.textContent = '';
     events.textContent = '';
     if (modeSelect.value === 'biome') {

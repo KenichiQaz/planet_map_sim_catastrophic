@@ -2,7 +2,7 @@
 
 A browser planet simulator that breaks a world apart and exports what is left as a fantasy map.
 
-A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. Ocean currents and mountains shape the climate, meteors can strike at any time, and the result is exported as a 4096×2048 map in one of four styles and five projections.
+A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then ten eras of tectonics, volcanism, erosion and climate shape the planet. Ocean currents and mountains shape the climate, meteors can strike at any time, and the result is exported as a 4096×2048 map in one of four styles and five projections.
 
 **[▶ Try it in your browser](https://kenichiqaz.github.io/planet_map_sim_catastrophic/)**: no install needed.
 
@@ -25,7 +25,7 @@ A water canopy collapses, the supercontinent fractures into plates, and fountain
 
 - **Physically motivated pipeline.** It simulates plate tectonics (every venting crack pushes the plates on both sides apart; all plates step together on one clock; the most shattered plates move fastest and their broken crust erodes fastest; arriving continents dock and build ranges; trenches up to ~9 km; squeezed plates buckle into basins and swells, and ranges bend foreland basins), lakes whose floods breach their rims and carve canyons, broad mountain belts that reach 5–7 km, hotspot and boundary volcanism, a sea level that conserves water volume, priority-flood river routing with lakes, stream-power erosion, seasonal insolation, three-cell wind circulation, wind-driven ocean gyres with coastal upwelling, mountains that block and dry the wind (rain shadows, föhn), and Whittaker biomes.
 - **Deterministic.** The same seed and parameters always produce the same planet.
-- **Fast.** A full seven-era run takes about 6–7 seconds on a 10,242-cell icosphere, inside a Web Worker, so the UI never blocks.
+- **Fast.** A full ten-era run takes about 6–7 seconds on a 10,242-cell icosphere, inside a Web Worker, so the UI never blocks.
 - **Interactive globe.** WebGL2 renders the planet live every 5 ticks, so you watch continents drift. You can view it by elevation, biome, temperature, precipitation or plate.
 - **Keep the world going.** After a run you can add another era of deep time, or aim a meteor (small, large or cataclysmic) by clicking the globe. Impacts dig craters with rims and central peaks, throw out ejecta, trigger volcanism and cause an impact winter. Random strikes also happen during the eras.
 - **Map studio.** Preview the map before downloading it, in parchment, atlas, satellite or ink style, on an equirectangular, Mercator, Equal Earth, Mollweide or twin-hemisphere projection, with or without the title cartouche.
@@ -35,7 +35,7 @@ A water canopy collapses, the supercontinent fractures into plates, and fountain
 
 ## Screenshots
 
-| During the catastrophe | After seven eras |
+| During the catastrophe | After all eras |
 | --- | --- |
 | ![Globe flooded during the catastrophe era](docs/images/app-catastrophe.jpg) | ![Globe with biomes after the final era](docs/images/app-finished.jpg) |
 | Era 1: the fountains have flooded the whole planet. | Era 7: continents, lakes and biomes have formed. |
@@ -90,17 +90,20 @@ For example, [`?seed=42&tilt=23.5&run&export`](https://kenichiqaz.github.io/plan
 
 ## How it works
 
-The simulation advances in ticks, grouped into seven eras. Each era has its own tectonic speed and erosion strength:
+The simulation advances in ticks, grouped into ten eras. Each era has its own tectonic speed and erosion strength, and they change in small steps from one era to the next:
 
 | # | Era | Ticks | What happens |
 | --- | --- | --- | --- |
 | 1 | Catastrophe | 10 | The canopy collapses, the supercontinent fractures and the fountains open |
-| 2 | Rapid tectonics | 100 | Plates race apart; new ocean crust forms and cools |
-| 3 | Flood recession | 50 | Water drains into the deepening ocean basins |
-| 4 | Tectonic slowdown | 100 | Mountains rise at collisions and erosion takes over |
-| 5 | Climate lock | 50 | Winds, rainfall and temperature settle |
-| 6 | River maturation | 100 | River valleys, deltas and lakes develop |
-| 7 | Biome assignment | 10 | Every cell gets a Whittaker biome from temperature and rainfall |
+| 2 | Rapid tectonics | 60 | Plates race apart; new ocean crust forms and cools |
+| 3 | Rift widening | 40 | Plates begin to slow as young oceans widen between them |
+| 4 | Flood recession | 50 | Water drains into the deepening ocean basins |
+| 5 | Tectonic slowdown | 50 | Mountains rise at collisions and erosion takes over |
+| 6 | Tectonic settling | 50 | Plates nearly stop; ranges and basins settle |
+| 7 | Climate lock | 50 | Winds, rainfall and temperature settle |
+| 8 | River maturation | 50 | River networks organize; deltas and lakes develop |
+| 9 | Valley carving | 50 | Full-strength erosion deepens river valleys |
+| 10 | Biome assignment | 10 | Every cell gets a Whittaker biome from temperature and rainfall |
 
 Each tick runs these steps in order:
 
@@ -149,7 +152,7 @@ The suite runs TypeScript directly in Node, so it needs no test framework. It co
 - sea-level solving and river drainage
 - erosion behavior
 - climate bands and rain shadows
-- full seven-era runs, including every slider at its extreme
+- full ten-era runs, including every slider at its extreme
 - map rasterization
 
 ## Formal verification with Bend

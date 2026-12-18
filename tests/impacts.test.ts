@@ -4,7 +4,7 @@ import { cloneWorldState } from '../src/core/world.ts';
 import { impact, IMPACT_SIZES, WINTER_DECAY } from '../src/core/impacts.ts';
 import { cellsWithinHops } from '../src/core/icosphere.ts';
 import { DEFAULT_PARAMS } from '../src/core/types.ts';
-import { Simulation, EXTRA_ERA, AFTERMATH_ERA } from '../worker/pipeline.ts';
+import { Simulation, EXTRA_ERA, AFTERMATH_ERA, ERA_CONFIG } from '../worker/pipeline.ts';
 
 test('meteors: an impact digs a bowl with a raised rim and starts an impact winter', () => {
   const s = cloneWorldState(finalWorld());
@@ -36,18 +36,20 @@ test('meteors: an impact digs a bowl with a raised rim and starts an impact wint
 });
 
 test('meteors: random strikes follow meteorFrequency; frames, extra eras and strikes continue one world', () => {
-  const params = { ...DEFAULT_PARAMS, seed: 5, eraCount: 2, meteorFrequency: 3 };
+  const params = { ...DEFAULT_PARAMS, seed: 5, eraCount: 3, meteorFrequency: 3 }; // the first 110 ticks
   const sim = new Simulation(params);
   const progress = [...(function* () {
     const g = sim.runSchedule(5);
     let r = g.next();
     while (!r.done) { yield r.value; r = g.next(); }
   })()];
-  // Era 1: 10 ticks -> 1 frame + era end; era 2: 100 ticks -> 19 frames + era end.
-  assert(progress.length === 22, `got ${progress.length} progress yields`);
+  // Each era yields a frame every 5 ticks except on its last tick, then its era end.
+  const eras = ERA_CONFIG.slice(0, params.eraCount);
+  const expected = eras.reduce((k, e) => k + Math.ceil(e.ticks / 5), 0);
+  assert(progress.length === expected, `got ${progress.length} progress yields, expected ${expected}`);
   assert(progress.filter((p) => p.final).length === 1 && progress[progress.length - 1].final, 'only the last yield is final');
-  assert(progress.filter((p) => p.kind === 'era').length === 2, 'two era ends');
-  console.log(`      random strikes in 110 ticks at ×3: ${sim.impacts.length}`);
+  assert(progress.filter((p) => p.kind === 'era').length === eras.length, 'one end per era');
+  console.log(`      random strikes in ${eras.reduce((k, e) => k + e.ticks, 0)} ticks at ×3: ${sim.impacts.length}`);
   assert(sim.impacts.length >= 1, 'frequent showers should strike at least once');
 
   const quiet = new Simulation({ ...params, meteorFrequency: 0 });
@@ -55,11 +57,11 @@ test('meteors: random strikes follow meteorFrequency; frames, extra eras and str
   assert(quiet.impacts.length === 0, 'meteorFrequency 0 means no strikes');
 
   const year = sim.state.simulationYear;
-  for (const _ of sim.runEra(EXTRA_ERA, 3)) { /* run */ }
-  assert(sim.completedEras === 3 && sim.state.simulationYear === year + EXTRA_ERA.ticks, 'extra era continues the clock');
+  for (const _ of sim.runEra(EXTRA_ERA, eras.length + 1)) { /* run */ }
+  assert(sim.completedEras === eras.length + 1 && sim.state.simulationYear === year + EXTRA_ERA.ticks, 'extra era continues the clock');
   const n = sim.impacts.length;
   sim.strike('small');
-  for (const _ of sim.runEra(AFTERMATH_ERA, 4)) { /* run */ }
-  assert(sim.impacts.length >= n + 1 && (sim.completedEras as number) === 4, 'strike + aftermath');
+  for (const _ of sim.runEra(AFTERMATH_ERA, eras.length + 2)) { /* run */ }
+  assert(sim.impacts.length >= n + 1 && (sim.completedEras as number) === eras.length + 2, 'strike + aftermath');
   assert(sim.state.impactWinter < 1, 'impact winter fades during the aftermath');
 });

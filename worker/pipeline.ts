@@ -31,23 +31,30 @@ export interface EraConfig {
 }
 
 export const ERA_CONFIG: readonly EraConfig[] = [
+  // Ten eras over the original 420 ticks: the three 100-tick eras are split in two so plate
+  // speed and erosion change in smaller steps (total plate motion within ~2%, erosion ~6%).
   { name: 'catastrophe', ticks: 10, tectonicSpeed: 50, erosionPhase: 0 },
-  { name: 'rapid-tectonics', ticks: 100, tectonicSpeed: 50, erosionPhase: 0.1 },
+  { name: 'rapid-tectonics', ticks: 60, tectonicSpeed: 50, erosionPhase: 0.1 },
+  { name: 'rift-widening', ticks: 40, tectonicSpeed: 45, erosionPhase: 0.2 },
   { name: 'flood-recession', ticks: 50, tectonicSpeed: 20, erosionPhase: 0.3 },
-  { name: 'tectonic-slowdown', ticks: 100, tectonicSpeed: 5, erosionPhase: 0.5 },
-  { name: 'climate-lock', ticks: 50, tectonicSpeed: 1, erosionPhase: 0.8 },
-  { name: 'river-maturation', ticks: 100, tectonicSpeed: 0.1, erosionPhase: 1.0 },
+  { name: 'tectonic-slowdown', ticks: 50, tectonicSpeed: 8, erosionPhase: 0.4 },
+  { name: 'tectonic-settling', ticks: 50, tectonicSpeed: 3, erosionPhase: 0.5 },
+  { name: 'climate-lock', ticks: 50, tectonicSpeed: 1, erosionPhase: 0.7 },
+  { name: 'river-maturation', ticks: 50, tectonicSpeed: 0.3, erosionPhase: 0.85 },
+  { name: 'valley-carving', ticks: 50, tectonicSpeed: 0.1, erosionPhase: 1.0 },
   { name: 'biome-assignment', ticks: 10, tectonicSpeed: 0, erosionPhase: 1.0 },
 ];
+
+const eraIndex = (name: string): number => ERA_CONFIG.findIndex((e) => e.name === name);
 
 /**
  * Index of the first era in which excess flood water returns to the mantle (climate-lock).
  * Starts after natural recession so default worlds are untouched; 150 ticks at 3%/tick
  * remove ~99% of any excess.
  */
-export const SEQUESTRATION_ERA_INDEX = 4;
+export const SEQUESTRATION_ERA_INDEX = eraIndex('climate-lock');
 /** Index of the first era from which the climate is considered stable enough for biomes. */
-export const BIOME_ERA_INDEX = 4;
+export const BIOME_ERA_INDEX = eraIndex('climate-lock');
 /** Calendar days advanced per tick (5 ticks per simulated year cycle of seasons). */
 export const DAYS_PER_TICK = 73;
 /** Fountains stop once stored water falls below this fraction of the original. */

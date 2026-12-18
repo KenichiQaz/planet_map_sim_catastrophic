@@ -26,9 +26,11 @@ test('step8: peaks after river maturation ≥10% lower than after flood recessio
     const h = Array.from(s.elevation).sort((a, b) => b - a);
     return h.slice(0, 50).reduce((a, b) => a + b, 0) / 50;
   };
-  const era3 = topMean(2);
-  const era6 = topMean(5);
-  console.log(`      top-50 peaks: era 3 ${era3.toFixed(0)} m → era 6 ${era6.toFixed(0)} m`);
+  // River maturation now spans two eras (river-maturation, valley-carving): compare its end.
+  const at = (name: string) => ERA_CONFIG.findIndex((e) => e.name === name);
+  const era3 = topMean(at('flood-recession'));
+  const era6 = topMean(at('valley-carving'));
+  console.log(`      top-50 peaks: flood recession ${era3.toFixed(0)} m → end of river maturation ${era6.toFixed(0)} m`);
   assert(era6 <= era3 * 0.9, `only ${(100 * (1 - era6 / era3)).toFixed(1)}% lower`);
 });
 

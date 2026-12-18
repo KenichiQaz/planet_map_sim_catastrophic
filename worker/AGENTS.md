@@ -17,15 +17,20 @@ Files:
   sim-worker.ts  thin Web Worker wrapper around the generator; also answers 'preview'
   protocol.ts    ToWorker / FromWorker message types (shared with src/ui/app.ts)
 Per-tick order: canopy collapse (first 10 ticks) -> fountains (until depleted) ->
-  stepTectonics -> stepVolcanism -> sequesterExcessWater (from era index 4) ->
+  stepTectonics -> stepVolcanism -> sequesterExcessWater (from climate-lock on) ->
   stepHydrology -> stepErosion(era.erosionPhase) ->
   stepAtmosphere -> impactWinter decay -> simulationYear += 1. Random meteors (meteorFrequency) strike before tectonics. After each era: stepHydrology; assignBiomes from
-  era index 4 (climate-lock) onward and always on the final era.
+  climate-lock onward and always on the final era (SEQUESTRATION_ERA_INDEX / BIOME_ERA_INDEX
+  are looked up by era name, so the schedule can be re-split safely).
 Deviations from the original plan (with reasons):
   - Tectonic dt = (era.tectonicSpeed / 50) × (params.tectonicSpeedMultiplier / 50)
   - dayOfYear = (tick × 73) mod 365 (5 ticks per seasonal cycle; tick % 365 would cover only
     ~1 year in the whole run)
-  - params.eraCount truncates ERA_CONFIG (default 7 = all eras)
+  - params.eraCount truncates ERA_CONFIG (default 10 = all eras)
+  - Ten eras, not the plan's seven: the three 100-tick eras are split in two (rapid-tectonics
+    + rift-widening, tectonic-slowdown + tectonic-settling, river-maturation + valley-carving)
+    so speed and erosion change in smaller steps; same 420 ticks. The post-canopy climate
+    shock covers the first SHOCK_ERAS (3) eras = the same first 110 ticks (atmosphere.ts)
   - Extra message types: preview, done, error; progress carries EraStats
-Verification: npm test (step10) — 7 progress yields, all finite, < 60 s (≈4–5 s measured);
+Verification: npm test (step10) — one progress yield per era, all finite, < 60 s (≈4–5 s measured);
   "review: slider extremes" — every slider extreme ends with 20–70% land
