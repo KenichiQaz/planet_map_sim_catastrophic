@@ -21,6 +21,8 @@ export const HOTSPOT_RATE = 150; // metres per tick at the plume centre
 export const HOTSPOT_MAX_ELEVATION = 2200;
 export const RIDGE_TARGET = -1800;
 export const RIDGE_RELAXATION = 0.1;
+/** Spreading rate (cells per tick) at which rift volcanism reaches full strength. */
+export const RIDGE_FULL_SPREAD = 0.05;
 
 /** Mantle plume positions (3–6), biased to sit under ocean. */
 export function createHotspots(state: WorldState, rng: Rng): Float32Array {
@@ -131,10 +133,13 @@ export function stepVolcanism(state: WorldState, boundaries: BoundaryMap, dt: nu
     }
   }
 
-  // 4. Rift volcanism keeps mid-ocean ridges near their equilibrium depth.
+  // 4. Rift volcanism keeps mid-ocean ridges near their equilibrium depth, in
+  //    proportion to how fast they spread: a stalled ridge cools and subsides
+  //    instead of staying a shallow line across the ocean.
   for (let i = 0; i < n; i++) {
     if (boundaries.type[i] === BoundaryType.Divergent && state.rockType[i] === RockType.Oceanic) {
-      elev[i] += (RIDGE_TARGET - elev[i]) * RIDGE_RELAXATION;
+      const spread = Math.min(1, Math.max(0, -boundaries.convergence[i]) / RIDGE_FULL_SPREAD);
+      elev[i] += (RIDGE_TARGET - elev[i]) * RIDGE_RELAXATION * spread;
     }
   }
   return eruptions;

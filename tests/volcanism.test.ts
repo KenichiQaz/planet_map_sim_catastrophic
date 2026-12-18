@@ -30,18 +30,29 @@ test('step7: volcanic arcs beside trenches; hotspot island chains', () => {
     cellsWithinHops(s.grid, i, 3, near);
     if (near.some((j) => trenchAge[j] > 150)) arcPeaks++;
   }
-  // Hotspots: oceanic crust raised well above abyssal depth around each plume.
+  // Hotspots: under oceanic crust a plume raises a chain of seamounts/islands well
+  // above abyssal depth; under a continent (plates may carry one over it) it domes
+  // the land instead.
   let chains = 0;
+  let oceanic = 0;
+  let domes = 0;
   const hs = s.hotspots;
   for (let h = 0; h < hs.length; h += 3) {
     const c = nearestCell(s.grid, hs[h], hs[h + 1], hs[h + 2]);
     cellsWithinHops(s.grid, c, 6, near);
+    if (s.rockType[c] !== RockType.Oceanic) {
+      if (s.elevation[c] > 1500) domes++;
+      continue;
+    }
+    oceanic++;
     const raised = near.filter((j) => s.rockType[j] === RockType.Oceanic && s.elevation[j] > -1500).length;
     if (raised >= 3) chains++;
   }
-  console.log(`      eruptions ${eruptions}, arc peaks >1500m near trenches ${arcPeaks}, hotspot chains ${chains}/${hs.length / 3}`);
+  console.log(`      eruptions ${eruptions}, arc peaks >1500m near trenches ${arcPeaks}, oceanic hotspot chains ${chains}/${oceanic}, continental domes ${domes}/${hs.length / 3 - oceanic}`);
   assert(eruptions > 50, `too few eruptions (${eruptions})`);
   assert(arcPeaks > 20, `too few arc peaks (${arcPeaks})`);
   assert(hs.length / 3 >= 3 && hs.length / 3 <= 6, 'hotspot count');
-  assert(chains >= Math.ceil(hs.length / 6), `hotspot chains ${chains}`);
+  assert(oceanic >= 1, 'no hotspot left under oceanic crust');
+  assert(chains === oceanic, `oceanic hotspot chains ${chains}/${oceanic}`);
+  assert(domes === hs.length / 3 - oceanic, `continental hotspot domes ${domes}`);
 });

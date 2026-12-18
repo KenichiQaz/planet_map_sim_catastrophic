@@ -64,6 +64,8 @@ export const SUBDUCTION_RATE = 300;
 export const OROGENY_RATE = 260;
 export const MAX_OROGENIC_HEIGHT = 7500;
 export const RIFT_RATE = 150;
+export const ARC_RATE = 0.15; // ocean–ocean arc uplift, as a fraction of OROGENY_RATE
+export const ARC_CREST = -1000; // tectonic uplift alone keeps island arcs submarine
 export const COLLISION_THICKENING = 0.3; // fraction of the consumed continent's height added
 export const FRICTION_START = 0.001;
 export const FRICTION_END = 0.02;
@@ -160,8 +162,13 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       } else if (bmap.collision[i]) {
         elev[i] += 1.3 * OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
       } else if (bmap.overriding[i]) {
-        const f = isBuoyant(rock[i]) ? 1 : 0.4; // island arcs grow slower than cordilleras
-        elev[i] += f * OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+        if (isBuoyant(rock[i])) {
+          elev[i] += OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+        } else if (elev[i] < ARC_CREST) {
+          // Ocean–ocean: a submarine arc ridge. Islands come from volcanism, not
+          // here (a continuous arc drew every boundary as a straight shallow line).
+          elev[i] = Math.min(ARC_CREST, elev[i] + ARC_RATE * OROGENY_RATE * conv);
+        }
       }
     } else if (t === BoundaryType.Divergent && isBuoyant(rock[i])) {
       // Continental rifting: the crust thins and sags into a rift valley.
@@ -169,10 +176,14 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
     }
   }
 
-  // 5. Oceanic crust away from ridges cools, densifies and sinks toward abyssal
-  //    depth. Cooling depends on elapsed time, so it runs every tick regardless of dt.
+  // 5. Oceanic crust cools, densifies and sinks toward abyssal depth everywhere
+  //    except where it was just created or is being consumed. (Exempting every
+  //    boundary cell froze transform and stalled boundaries at ridge depth, leaving
+  //    shallow straight lines across the oceans.) Cooling depends on elapsed time,
+  //    so it runs every tick regardless of dt.
   for (let i = 0; i < n; i++) {
-    if (rock[i] === RockType.Oceanic && elev[i] < 0 && elev[i] > ABYSSAL_DEPTH && bmap.type[i] === BoundaryType.None) {
+    if (bmap.newCrust[i] || bmap.subducting[i]) continue;
+    if (rock[i] === RockType.Oceanic && elev[i] < 0 && elev[i] > ABYSSAL_DEPTH) {
       elev[i] += (ABYSSAL_DEPTH - elev[i]) * OCEAN_COOLING_RATE;
     }
   }
@@ -198,6 +209,20 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   const nSed = new Float32Array(n);
   const nPress = new Float32Array(n);
   const nMagma = new Float32Array(n);
+
+  // Overriding rank per plate, fixed for this step: the more continental plate
+  // overrides, ties broken by id. Choosing the winner per plate pair (instead of
+  // per cell by height) keeps sutures coherent; per-cell height contests let the
+  // winning rows thicken and win again, growing interleaved "fingers".
+  const nPlates = inverse.length;
+  const cont = new Float64Array(nPlates);
+  const size = new Float64Array(nPlates);
+  for (let i = 0; i < n; i++) {
+    size[plate[i]]++;
+    if (isBuoyant(rock[i])) cont[plate[i]]++;
+  }
+  const rank = new Float64Array(nPlates);
+  for (let p = 0; p < nPlates; p++) rank[p] = (size[p] > 0 ? cont[p] / size[p] : 0) + p * 1e-6;
 
   const candPlates = new Int32Array(8);
   const claimP = new Int32Array(8);
@@ -243,14 +268,13 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
       continue;
     }
 
-    // Winner: buoyant (continental/sedimentary) crust first, then the higher surface.
+    // Winner: buoyant (continental/sedimentary) crust beats oceanic crust; between
+    // crust of the same kind the higher-ranked (overriding) plate wins.
     let w = 0;
     for (let c = 1; c < claims; c++) {
-      const a = claimJ[c];
-      const b = claimJ[w];
-      const ba = isBuoyant(rock[a]) ? 1 : 0;
-      const bb = isBuoyant(rock[b]) ? 1 : 0;
-      if (ba > bb || (ba === bb && elev[a] > elev[b])) w = c;
+      const ba = isBuoyant(rock[claimJ[c]]) ? 1 : 0;
+      const bb = isBuoyant(rock[claimJ[w]]) ? 1 : 0;
+      if (ba > bb || (ba === bb && rank[claimP[c]] > rank[claimP[w]])) w = c;
     }
     const jw = claimJ[w];
     nPlate[i] = claimP[w];

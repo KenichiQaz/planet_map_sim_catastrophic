@@ -42,6 +42,13 @@ Deviations from the original plan (with reasons):
     less than MIN_LAND_FRACTION (25%) dry, 3% of the excess water per tick returns to the
     mantle. Without it, slow plates or extra water left all-ocean planets (0.3–8% land)
   - Soil creep is mass-conserving pairwise diffusion (it used to only lower land)
+  - Collision winners are chosen per plate pair (continental crust beats oceanic; otherwise
+    the more continental plate overrides), not per cell by height: per-cell height contests
+    let winning rows thicken and win again, growing interleaved "fingers" of crust
+  - Ocean–ocean convergence builds submarine arcs only (ARC_RATE 0.15, crest -1000 m);
+    islands come from arc volcanism. Ridge uplift scales with spreading rate
+    (RIDGE_FULL_SPREAD), and all oceanic crust except fresh or subducting cells cools:
+    stalled boundaries used to stay shallow and drew straight lines across the oceans
   - River mouths build deltas up to 1 m below sea level and never lower the sea floor
   - Volcanism reads wind from state.windU/windV; magma rate 0.025, eruption sigma 1.0 hop,
     hotspot 150 m/tick (weaker values erased seamount chains via ocean cooling)
