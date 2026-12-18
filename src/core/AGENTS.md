@@ -47,6 +47,10 @@ Deviations from the original plan (with reasons):
     continental) or thickens it (continent-continent). Letting buoyant crust always win let
     continental strips on the subducting plate plow through as straight "fingers". Ocean-
     ocean subduction uses the same rank (per-cell height contests flip-flopped).
+    Exception: where the pair is not converging (boundaryFrame norm >= CONVERGENT_DOT) the
+    contest is step timing, so arriving continent takes back a cell the winner holds as
+    ocean floor (the false gap its last step opened). Accreting it there handed continent
+    over a cell per step, carried off as stripes of continent and fresh sea floor.
     No claim: new ridge crust at -2000 m only if the plates there are pulling apart by
     their velocities (gapFiller); a gap from step timing (the follower has not stepped yet)
     is filled from the approaching plate, which overwrites the copy without a collision.

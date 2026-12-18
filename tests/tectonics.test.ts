@@ -337,3 +337,39 @@ test('friction pulls scraping plates\' speeds together; the lighter plate change
   assert(dLight > 1.5 * dHeavy, 'the lighter plate should be slowed more');
   assert(Math.abs(plates[1].velocity[2]) < Math.abs(w0[1]), 'friction slows the light plate');
 });
+
+test('a plate catching up with one drifting the same way does not hand it stripes of continent', () => {
+  // Two plates drifting east together about the same pole. The leader (all continent
+  // but the strip of fresh sea floor its last step opened behind it) outranks the
+  // follower (continent in front, ocean behind). Step timing has the follower jump
+  // while the leader waits: the follower's continent reaches that fresh strip.
+  const s = createWorldState(subdivide(5));
+  s.seed = 1;
+  const n = s.grid.cellCount;
+  const pos = s.grid.positions;
+  const sp = s.grid.spacing;
+  const w = sp * STEP_FRACTION;
+  const plates = [new Plate(0, [0, 0, w], 'continental'), new Plate(1, [0, 0, w], 'continental'), new Plate(2, [0, 0, 0], 'oceanic')];
+  for (let i = 0; i < n; i++) {
+    const lon = Math.atan2(pos[i * 3 + 1], pos[i * 3]);
+    const p = lon >= 0 && lon < 1.5 ? 0 : lon < 0 && lon > -1.2 ? 1 : 2;
+    const ocean = (p === 0 && lon < 2 * sp) || (p === 1 && lon < -0.6) || p === 2;
+    s.plateId[i] = p;
+    s.rockType[i] = ocean ? RockType.Oceanic : RockType.Continental;
+    s.elevation[i] = ocean ? -2000 : 300;
+  }
+  syncPlateCells(s, plates);
+  plates[0].pendingAngle = -0.6 * w; // gathers only 0.4 of a step this tick: waits
+  plates[1].pendingAngle = 0.2 * w; // due
+  const rock0 = s.rockType.slice();
+  stepTectonics(s, plates, 1);
+  let handed = 0, kept = 0;
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(Math.atan2(pos[i * 3 + 1], pos[i * 3])) > 3 * sp) continue; // the boundary strip
+    if (s.plateId[i] === 0 && rock0[i] === RockType.Oceanic && s.rockType[i] !== RockType.Oceanic) handed++;
+    if (s.plateId[i] === 1 && s.rockType[i] !== RockType.Oceanic && rock0[i] === RockType.Oceanic) kept++;
+  }
+  console.log(`      leader cells turned continent ${handed}, follower continent reclaiming the false gap ${kept}`);
+  assert(handed === 0, `the follower's continent should not accrete onto the leader (${handed} cells)`);
+  assert(kept > 0, 'the follower should close the false gap with its own continent');
+});

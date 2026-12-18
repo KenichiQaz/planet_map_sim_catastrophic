@@ -539,6 +539,7 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float
   // shrinks by gridScale²: the eruptions per km of arc stay the same.
   const magmaPerEvent = 0.15 / gridScale(grid) ** 2;
   const candPlates = new Int32Array(8);
+  const frame: Frame = new Float64Array(5);
   const claimP = new Int32Array(8);
   const claimJ = new Int32Array(8);
 
@@ -615,6 +616,17 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float
     // plate plow straight through the other plate as a "finger".
     let w = 0;
     for (let c = 1; c < claims; c++) if (rank[claimP[c]] > rank[claimP[w]]) w = c;
+    // Unless the plates are not converging here: then two claims are only step
+    // timing (plates drifting the same way take turns to jump a whole cell). If the
+    // winner holds the cell with ocean floor and the other plate brings continent,
+    // that floor is the false gap the last step opened: the continent takes the cell
+    // back. (Accreting the continent instead handed it over a cell at a time, which
+    // the winner carried off as stripes of continent and fresh sea floor.)
+    if (claims > 1 && !isBuoyant(rock[claimJ[w]]) && boundaryFrame(state, plates, i, frame) && frame[3] >= CONVERGENT_DOT) {
+      for (let c = 0; c < claims; c++) {
+        if (c !== w && claimP[c] === frame[0] && isBuoyant(rock[claimJ[c]])) { w = c; break; }
+      }
+    }
     const jw = claimJ[w];
     nPlate[i] = claimP[w];
     nElev[i] = elev[jw];
