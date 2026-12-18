@@ -158,3 +158,5 @@ button.armed { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(216, 165,
 canvas.globe.aiming { cursor: crosshair; }
 .progress .events { margin-top: 4px; font-size: 12px; color: var(--accent); min-height: 0; }
 .progress .events:empty { display: none; }
+
+.panel h1 .version { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 0.04em; }

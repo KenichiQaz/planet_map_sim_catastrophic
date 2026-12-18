@@ -19,6 +19,13 @@ export const TEPHRA_RADIUS = 5; // hops
 export const TEPHRA_FRACTION = 0.03; // metres of tephra per metre of eruption, at the vent
 export const HOTSPOT_RATE = 150; // metres per tick at the plume centre
 export const HOTSPOT_MAX_ELEVATION = 2200;
+/**
+ * Share of a continental hotspot swell that subsides per tick once the crust has
+ * moved off the plume. Under oceans a plume builds volcanic rock (permanent island
+ * chains); under continents it only lifts the crust thermally, so a passing
+ * continent keeps a dome over the plume, not a straight ridge along its track.
+ */
+export const SWELL_DECAY = 0.06;
 export const RIDGE_TARGET = -1800;
 export const RIDGE_RELAXATION = 0.1;
 /** Spreading rate (cells per tick) at which rift volcanism reaches full strength. */
@@ -124,12 +131,24 @@ export function stepVolcanism(state: WorldState, boundaries: BoundaryMap, dt: nu
   }
 
   // 3. Hotspots: plume heads fixed in the mantle frame.
+  const swell = state.swell;
+  for (let i = 0; i < n; i++) {
+    if (swell[i] <= 0) continue;
+    const d = swell[i] * SWELL_DECAY;
+    swell[i] -= d;
+    elev[i] -= d;
+  }
+  const raise = (j: number, amount: number) => {
+    elev[j] += amount;
+    if (state.rockType[j] !== RockType.Oceanic) swell[j] += amount;
+    else state.edifice[j] += amount;
+  };
   const hs = state.hotspots;
   for (let h = 0; h < hs.length; h += 3) {
     const c = nearestCell(grid, hs[h], hs[h + 1], hs[h + 2], 0);
-    if (elev[c] < HOTSPOT_MAX_ELEVATION) elev[c] += HOTSPOT_RATE;
+    if (elev[c] < HOTSPOT_MAX_ELEVATION) raise(c, HOTSPOT_RATE);
     for (const j of grid.neighbors[c]) {
-      if (elev[j] < HOTSPOT_MAX_ELEVATION * 0.6) elev[j] += HOTSPOT_RATE * 0.35;
+      if (elev[j] < HOTSPOT_MAX_ELEVATION * 0.6) raise(j, HOTSPOT_RATE * 0.35);
     }
   }
 

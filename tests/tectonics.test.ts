@@ -1,15 +1,16 @@
 import { test, assert } from './harness.ts';
 import { generateWorld } from '../src/generation/index.ts';
 import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
-import { stepTectonics } from '../src/core/plates.ts';
+import { stepTectonics, OROGEN_WIDTH } from '../src/core/plates.ts';
 import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
 import { totalSubsurface } from '../src/core/world.ts';
 
-test('step4: catastrophe assigns plates, outward velocities, depletes pressure', () => {
+test('step4: catastrophe assigns plates, crack-driven velocities, depletes pressure', () => {
   const params = { ...DEFAULT_PARAMS, seed: 42 };
   const s = generateWorld(params);
   const water0 = s.totalWaterVolume;
   const p0 = totalSubsurface(s);
+  const pressure0 = s.subsurfacePressure.slice();
   const plates = triggerCatastrophe(s, params);
   assert(plates.length === params.plateCount, `plate count ${plates.length}`);
   for (let i = 0; i < s.grid.cellCount; i++) {
@@ -19,20 +20,32 @@ test('step4: catastrophe assigns plates, outward velocities, depletes pressure',
   for (const p of plates) assert(p.angularSpeed > 0, `plate ${p.id} has zero velocity`);
   assert(plates.every((p) => p.cells.size > 0), 'empty plate');
 
-  // Velocities diverge from the continent centroid: surface velocity at each plate
-  // centroid points away from the continent centroid.
+  // The cracks open: pushed apart by their own fountains, plates on either side of
+  // most of the crack length separate (some cracks close where pushes collide).
   const pos = s.grid.positions;
-  let cx = 0, cy = 0, cz = 0;
-  for (let i = 0; i < s.grid.cellCount; i++) if (s.rockType[i] === RockType.Continental) { cx += pos[i*3]; cy += pos[i*3+1]; cz += pos[i*3+2]; }
-  let outward = 0;
-  for (const p of plates) {
-    let px = 0, py = 0, pz = 0;
-    for (const c of p.cells) { px += pos[c*3]; py += pos[c*3+1]; pz += pos[c*3+2]; }
-    const w = p.velocity;
-    const vx = w[1]*pz - w[2]*py, vy = w[2]*px - w[0]*pz, vz = w[0]*py - w[1]*px;
-    if (vx*(px - cx) + vy*(py - cy) + vz*(pz - cz) > 0) outward++;
+  let opening = 0, crack = 0, contOpen = 0, contCrack = 0, vented = 0, ventedOpen = 0;
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    const p = s.plateId[i];
+    const x = pos[i*3], y = pos[i*3+1], z = pos[i*3+2];
+    for (const j of s.grid.neighbors[i]) {
+      const q = s.plateId[j];
+      if (q === p) continue;
+      const a = plates[p].velocity, b = plates[q].velocity;
+      // Velocity of q relative to p at x, along the direction from i to j.
+      const rx = (b[1]-a[1])*z - (b[2]-a[2])*y, ry = (b[2]-a[2])*x - (b[0]-a[0])*z, rz = (b[0]-a[0])*y - (b[1]-a[1])*x;
+      const opens = rx*(pos[j*3]-x) + ry*(pos[j*3+1]-y) + rz*(pos[j*3+2]-z) > 0;
+      crack++;
+      if (opens) opening++;
+      vented += pressure0[i] + pressure0[j];
+      if (opens) ventedOpen += pressure0[i] + pressure0[j];
+      if (s.rockType[i] !== RockType.Oceanic && s.rockType[j] !== RockType.Oceanic) {
+        contCrack++;
+        if (opens) contOpen++;
+      }
+    }
   }
-  assert(outward >= plates.length - 1, `only ${outward}/${plates.length} plates move outward`);
+  console.log(`      cracks opening: ${((opening / crack) * 100).toFixed(0)}% overall, ${((contOpen / contCrack) * 100).toFixed(0)}% through the continent, ${((ventedOpen / vented) * 100).toFixed(0)}% weighted by vented water`);
+  assert(ventedOpen / vented > 0.6, `only ${((ventedOpen / vented) * 100).toFixed(0)}% of the venting cracks open`);
 
   for (let t = 0; t < 50; t++) {
     stepCanopyCollapse(s, t);
@@ -62,12 +75,18 @@ test('step5: 200 ticks of tectonics move crust, build mountains, open ocean', ()
       if (last.type[i] === BoundaryType.Convergent) everConvergent[i] = 1;
     }
   }
+  // Mountain belts reach OROGEN_WIDTH cells inland of the boundary.
+  const inBelt = everConvergent.slice();
+  for (let pass = 0; pass < OROGEN_WIDTH; pass++) {
+    const prev = inBelt.slice();
+    for (let i = 0; i < s.grid.cellCount; i++) if (prev[i]) for (const j of s.grid.neighbors[i]) inBelt[j] = 1;
+  }
   let moved = 0, high = 0, highNearConv = 0, oceanicWasCont = 0;
   for (let i = 0; i < s.grid.cellCount; i++) {
     if (s.plateId[i] !== plate0[i]) moved++;
     if (s.elevation[i] > 2000) {
       high++;
-      if (everConvergent[i]) highNearConv++;
+      if (inBelt[i]) highNearConv++;
     }
     if (cont0[i] === RockType.Continental && s.rockType[i] === RockType.Oceanic) oceanicWasCont++;
   }
@@ -126,4 +145,43 @@ test('more fractured plates move faster; fracture marks the crust along the crac
   let max = 0;
   for (let i = 0; i < s.grid.cellCount; i++) max = Math.max(max, s.fracture[i]);
   assert(max > 0.9 && max <= 1, `fracture range (max ${max})`);
+});
+
+test('many cracks drive the motion: each plate is pushed by several cracks, not one', () => {
+  for (const seed of [3, 42, 99]) {
+    const params = { ...DEFAULT_PARAMS, seed };
+    const s = generateWorld(params);
+    let maxP = 0;
+    for (let i = 0; i < s.grid.cellCount; i++) maxP = Math.max(maxP, s.subsurfacePressure[i]);
+    const pressure = s.subsurfacePressure.slice(); // before the fountains drain it
+    const plates = triggerCatastrophe(s, params);
+    const g = s.grid;
+    const P = plates.length;
+    // Push each plate gets from the crack it shares with each other plate.
+    const push = new Float64Array(P * P);
+    for (let i = 0; i < g.cellCount; i++) {
+      const p = s.plateId[i];
+      for (const j of g.neighbors[i]) {
+        const q = s.plateId[j];
+        if (q !== p) push[p * P + q] += 0.5 + pressure[i] / maxP;
+      }
+    }
+    // Reservoirs: how many separate pressure highs (local maxima well above the floor).
+    let highs = 0;
+    for (let i = 0; i < g.cellCount; i++) {
+      if (pressure[i] < 0.5 * maxP) continue;
+      if (g.neighbors[i].every((j) => pressure[j] <= pressure[i])) highs++;
+    }
+    let drivers = 0;
+    for (let p = 0; p < P; p++) {
+      let total = 0;
+      for (let q = 0; q < P; q++) total += push[p * P + q];
+      for (let q = 0; q < P; q++) if (total > 0 && push[p * P + q] >= 0.15 * total) drivers++;
+    }
+    console.log(`      seed ${seed}: ${highs} reservoir highs; ${(drivers / P).toFixed(1)} cracks drive each plate on average`);
+    assert(highs >= 2, `seed ${seed}: subsurface water should sit in several reservoirs`);
+    assert(drivers / P >= 2, `seed ${seed}: plates should be driven by several cracks`);
+    // And every plate actually moves.
+    assert(plates.every((p) => p.angularSpeed > 0), 'every plate moves');
+  }
 });

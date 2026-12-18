@@ -58,7 +58,7 @@ export function slopeAngle(drop: number, distanceMeters: number): number {
 /** Minimum land fraction the post-flood world drains toward (see sequesterExcessWater). */
 export const MIN_LAND_FRACTION = 0.25;
 /** Share of the excess water returned to the mantle per tick. */
-export const SEQUESTRATION_RATE = 0.03;
+export const SEQUESTRATION_RATE = 0.06;
 
 /**
  * Mantle hydration: subducting slabs carry flood water back into the mantle.

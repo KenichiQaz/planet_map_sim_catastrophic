@@ -72,29 +72,21 @@ export function triggerCatastrophe(state: WorldState, params: SimParams): Plate[
   }
   keepConnectedComponents(state, seeds);
 
-  // 3. Velocities: radially outward from the continent centroid, scaled by pressure.
-  let cx = 0, cy = 0, cz = 0;
-  for (let i = 0; i < n; i++) {
-    if (state.rockType[i] !== RockType.Oceanic) {
-      cx += pos[i * 3]; cy += pos[i * 3 + 1]; cz += pos[i * 3 + 2];
-    }
-  }
-  const cl = Math.hypot(cx, cy, cz) || 1;
-  cx /= cl; cy /= cl; cz /= cl;
-
+  // 3. Velocities: every crack drives the plates on both sides apart ("ridge push"),
+  //    harder where more water burst through it. A plate moves and turns with the
+  //    net push of all its cracks: each crack cell adds a torque x × F, with F
+  //    pointing from the crack into its own plate. (Launching every plate straight
+  //    out from one centre, a single "crack", spread the pieces into a ring of land
+  //    around one ocean.)
   const plates: Plate[] = [];
   const sumP = new Float64Array(count);
   const cnt = new Float64Array(count);
   const cont = new Float64Array(count);
-  const centroid = new Float64Array(count * 3);
   for (let i = 0; i < n; i++) {
     const p = plateId[i];
     sumP[p] += state.subsurfacePressure[i];
     cnt[p]++;
     if (state.rockType[i] !== RockType.Oceanic) cont[p]++;
-    centroid[p * 3] += pos[i * 3];
-    centroid[p * 3 + 1] += pos[i * 3 + 1];
-    centroid[p * 3 + 2] += pos[i * 3 + 2];
   }
   // Fracture intensity: crack length per unit plate area, weighted by the water
   // pressure that burst through those cracks. Smaller, harder-hit plates shatter
@@ -116,32 +108,48 @@ export function triggerCatastrophe(state: WorldState, params: SimParams): Plate[
     state.fracture[i] = fracture[plateId[i]] * (0.4 + 0.6 * Math.exp(-crackHops[i] / FRACTURE_FALLOFF_HOPS));
   }
 
-  for (let p = 0; p < count; p++) {
-    let px = centroid[p * 3], py = centroid[p * 3 + 1], pz = centroid[p * 3 + 2];
-    const pl = Math.hypot(px, py, pz) || 1;
-    px /= pl; py /= pl; pz /= pl;
-    // Tangent direction at the plate centroid pointing away from the continent centroid.
-    let tx = px - cx, ty = py - cy, tz = pz - cz;
-    const dot = tx * px + ty * py + tz * pz;
-    tx -= dot * px; ty -= dot * py; tz -= dot * pz;
-    let tl = Math.hypot(tx, ty, tz);
-    if (tl < 1e-4) {
-      const [rx, ry, rz] = randomUnitVector(rng);
-      const d2 = rx * px + ry * py + rz * pz;
-      tx = rx - d2 * px; ty = ry - d2 * py; tz = rz - d2 * pz;
-      tl = Math.hypot(tx, ty, tz) || 1;
+  const torque = new Float64Array(count * 3);
+  const pushSum = new Float64Array(count); // sum of |torque| contributions
+  for (let i = 0; i < n; i++) {
+    if (crackHops[i] !== 0) continue;
+    const p = plateId[i];
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    // Only venting cracks push: dry (oceanic) cracks have no fountain behind them.
+    const w = state.subsurfacePressure[i] / Math.max(1e-9, maxP);
+    if (w <= 0) continue;
+    for (const j of grid.neighbors[i]) {
+      if (plateId[j] === p) continue;
+      // Away from the crack, in the tangent plane at x.
+      let dx = x - pos[j * 3], dy = y - pos[j * 3 + 1], dz = z - pos[j * 3 + 2];
+      const d0 = dx * x + dy * y + dz * z;
+      dx -= d0 * x; dy -= d0 * y; dz -= d0 * z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      dx = (dx / dl) * w; dy = (dy / dl) * w; dz = (dz / dl) * w;
+      torque[p * 3] += y * dz - z * dy;
+      torque[p * 3 + 1] += z * dx - x * dz;
+      torque[p * 3 + 2] += x * dy - y * dx;
+      pushSum[p] += w;
     }
-    tx /= tl; ty /= tl; tz /= tl;
-    // ω = c × t makes the surface velocity ω × c point along t.
-    const ax = py * tz - pz * ty;
-    const ay = pz * tx - px * tz;
-    const az = px * ty - py * tx;
+  }
+
+  for (let p = 0; p < count; p++) {
+    let ax = torque[p * 3], ay = torque[p * 3 + 1], az = torque[p * 3 + 2];
+    let tl = Math.hypot(ax, ay, az);
+    // Balance: 1 when all of a plate's cracks push the same way, ~0 when they
+    // cancel (a plate squeezed from every side barely moves).
+    const balance = pushSum[p] > 0 ? Math.min(1, tl / pushSum[p]) : 0;
+    if (tl < 1e-9) {
+      [ax, ay, az] = randomUnitVector(rng);
+      tl = 1;
+    }
+    ax /= tl; ay /= tl; az /= tl;
     const avg = cnt[p] ? sumP[p] / cnt[p] : 0;
     let maxAvg = 0;
     for (let q = 0; q < count; q++) maxAvg = Math.max(maxAvg, cnt[q] ? sumP[q] / cnt[q] : 0);
     const speed =
       BASE_ANGULAR_SPEED *
       (0.3 + 0.55 * fracture[p] + 0.15 * (maxAvg > 0 ? avg / maxAvg : 0)) *
+      (0.8 + 0.2 * Math.sqrt(balance)) *
       Math.sqrt(params.subSurfaceWaterMultiplier) *
       (0.85 + 0.3 * rng());
     const velocity: Vec3 = [ax * speed, ay * speed, az * speed];

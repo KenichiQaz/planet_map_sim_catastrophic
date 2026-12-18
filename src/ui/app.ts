@@ -26,6 +26,9 @@ const ERA_LABELS: Record<string, string> = {
   'impact-aftermath': 'Impact aftermath',
 };
 
+/** Release label shown in the panel (package.json carries the semver form, 0.0.1-a). */
+export const APP_VERSION = '0.0.1a';
+
 const SIZE_LABELS: Record<ImpactSize, string> = { small: 'Small', large: 'Large', cataclysmic: 'Cataclysmic' };
 
 function describeImpact(r: ImpactRecord): string {
@@ -68,7 +71,9 @@ export function startApp(root: HTMLElement): void {
 
   // Parameter panel (top-left).
   const panel = el('aside', 'panel');
-  panel.append(el('h1', '', 'Planet Simulator'));
+  const title = el('h1', '', 'Planet Simulator');
+  title.append(el('span', 'version', ` v${APP_VERSION}`));
+  panel.append(title);
   panel.append(el('p', 'sub', 'Canopy collapse · plate fracture · fountains of the deep'));
   const initial: Partial<SimParams> = {};
   if (query.has('seed')) initial.seed = Number(query.get('seed'));

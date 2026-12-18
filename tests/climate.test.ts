@@ -127,9 +127,10 @@ test('mountains slow and block the wind', () => {
     const lat = Math.abs((cellLatitude(s.grid, i) * 180) / Math.PI);
     if (lat < 35 || lat > 55) continue; // westerlies: strong, steady wind
     const speed = Math.hypot(s.windU[i], s.windV[i]);
-    if (h > 1500) { high += speed; nh++; } else if (h < 0) { low += speed; nl++; }
+    // Same latitude band, land only: high ground vs lowland isolates the terrain effect.
+    if (h > 1500) { high += speed; nh++; } else if (h >= 0 && h < 500) { low += speed; nl++; }
   }
-  console.log(`      mean wind 35–55°: ocean ${(low / nl).toFixed(2)}, land >1500 m ${(high / nh).toFixed(2)} (n ${nh})`);
+  console.log(`      mean wind 35–55°: lowland <500 m ${(low / nl).toFixed(2)}, land >1500 m ${(high / nh).toFixed(2)} (n ${nh})`);
   assert(nh > 5, 'too few high cells');
   assert(high / nh < 0.85 * (low / nl), 'high terrain should slow the wind');
 });

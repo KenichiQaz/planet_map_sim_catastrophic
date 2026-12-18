@@ -26,4 +26,11 @@ Deviations from the original plan (with reasons):
     (55%) and cracks vent 25%/tick (neighbors a gaussian share) — the plan's ×0.92 alone
     could not reach >90% depletion in 50 ticks. Venting is mass-conservative
   - Crack uplift = vented water × 0.01 m/m
+  - Subsurface water sits in RESERVOIR_COUNT (6) gaussian reservoirs (radius 0.2 rad) plus a
+    weak inland trend, not one dome under the continent's middle
+  - Plate velocities come from ridge push: each venting crack cell pushes its own plate
+    away from the crack with weight = its pressure, adding torque x × F; the Euler pole is
+    the summed torque's axis. Speed: fracture intensity (55%), mean pressure (15%), and how
+    much the pushes agree (balance, 20%). Plates launched straight out of one centre (a
+    single "crack") spread into a ring of land around one ocean
 Verification (npm test): step3 generation · step4 catastrophe

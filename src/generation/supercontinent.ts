@@ -18,6 +18,10 @@ export const OCEAN_BASE_DEPTH = -150;
  * Tuned so the post-flood oceans fill the new basins and leave ~30–45% land.
  */
 export const SUBSURFACE_WATER_PER_CELL = 1500;
+/** Separate subsurface water reservoirs under the supercontinent. */
+export const RESERVOIR_COUNT = 6;
+/** Reservoir radius (radians, gaussian sigma; ~1,300 km). */
+export const RESERVOIR_RADIUS = 0.2;
 
 export function buildSupercontinent(state: WorldState, params: SimParams): void {
   const grid = state.grid;
@@ -81,7 +85,18 @@ export function buildSupercontinent(state: WorldState, params: SimParams): void 
   let maxInland = 1;
   for (let i = 0; i < n; i++) if (isLand[i]) maxInland = Math.max(maxInland, coastDist[i]);
 
-  // 3. Elevation, rock type, subsurface pressure.
+  // 3. Elevation, rock type, subsurface pressure. The water sits in several
+  //    separate reservoirs, not one dome under the middle of the continent: each
+  //    reservoir bursts through its own cracks and drives plates its own way.
+  const chamberRng = mulberry32(deriveSeed(params.seed, 4));
+  const landCells: number[] = [];
+  for (let i = 0; i < n; i++) if (isLand[i]) landCells.push(i);
+  const chambers: number[] = []; // x, y, z, strength
+  for (let k = 0; k < RESERVOIR_COUNT && landCells.length; k++) {
+    const c = landCells[Math.floor(chamberRng() * landCells.length)];
+    chambers.push(pos[c * 3], pos[c * 3 + 1], pos[c * 3 + 2], 0.5 + chamberRng());
+  }
+  const sigma2 = 2 * RESERVOIR_RADIUS * RESERVOIR_RADIUS;
   let pressureSum = 0;
   for (let i = 0; i < n; i++) {
     const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
@@ -94,7 +109,11 @@ export function buildSupercontinent(state: WorldState, params: SimParams): void 
         Math.max(MIN_LAND_ELEVATION, MIN_LAND_ELEVATION + 400 * relief * taper),
       );
       state.rockType[i] = RockType.Continental;
-      const p = 0.1 + Math.pow((coastDist[i] + 1) / (maxInland + 1), 0.8);
+      let p = 0.1 + 0.3 * Math.pow((coastDist[i] + 1) / (maxInland + 1), 0.8);
+      for (let k = 0; k < chambers.length; k += 4) {
+        const d = Math.acos(Math.max(-1, Math.min(1, x * chambers[k] + y * chambers[k + 1] + z * chambers[k + 2])));
+        p += chambers[k + 3] * Math.exp(-(d * d) / sigma2);
+      }
       state.subsurfacePressure[i] = p;
       pressureSum += p;
     } else {

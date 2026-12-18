@@ -59,10 +59,13 @@ export const STEP_FRACTION = 0.9; // discrete step size, in grid spacings
 export const RIDGE_DEPTH = -2000;
 export const ABYSSAL_DEPTH = -4500;
 export const OCEAN_COOLING_RATE = 0.012; // fraction toward ABYSSAL_DEPTH per tick (elapsed time, not plate speed)
-export const TRENCH_DEPTH = -7000;
-export const SUBDUCTION_RATE = 300;
-export const OROGENY_RATE = 260;
-export const MAX_OROGENIC_HEIGHT = 9000;
+export const TRENCH_DEPTH = -9500;
+/** Convergence (cell spacings per tectonic time unit) at which a trench reaches TRENCH_DEPTH. */
+export const TRENCH_FULL_RATE = 0.08;
+/** Share of the way to trench depth a subducting boundary cell sinks per tick. */
+export const TRENCH_DEEPENING = 0.5;
+export const OROGENY_RATE = 450;
+export const MAX_OROGENIC_HEIGHT = 8000;
 export const RIFT_RATE = 150;
 export const ARC_RATE = 0.15; // ocean–ocean arc uplift, as a fraction of OROGENY_RATE
 export const ARC_CREST = -1000; // tectonic uplift alone keeps island arcs submarine
@@ -128,6 +131,8 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
     p.age += dt;
   }
 
+  const rank = overridingRank(state, plates.length);
+
   // 2. Discrete plate steps on one shared clock. All plates step together, on the
   //    tick the fastest plate has gathered a full step; a slower plate joins a step
   //    once it has gathered at least half of one and carries the rest (positive or
@@ -152,13 +157,13 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
       anyMove = true;
     }
     if (anyMove) {
-      advect(state, inverse, bmap);
+      advect(state, inverse, rank, plates, bmap);
       syncPlateCells(state, plates);
     }
   }
 
   // 3. Boundary classification from relative velocity.
-  classifyBoundaries(state, plates, dt, bmap);
+  classifyBoundaries(state, plates, rank, dt, bmap);
 
   // 4. Boundary processes.
   const elev = state.elevation;
@@ -173,7 +178,16 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
     if (t === BoundaryType.Convergent) {
       const conv = bmap.convergence[i];
       if (bmap.subducting[i]) {
-        elev[i] = Math.max(TRENCH_DEPTH, elev[i] - SUBDUCTION_RATE * conv);
+        // A trench belongs to the boundary, not to the crust passing through it: each
+        // plate step consumes the old trench cell, so deepening it bit by bit never
+        // got below abyssal depth. Pull the current boundary cell toward a depth set
+        // by the convergence rate instead.
+        if (dt > 0) {
+          const rate = conv / dt; // cell spacings per tectonic time unit
+          const f = Math.min(1, rate / TRENCH_FULL_RATE);
+          const target = ABYSSAL_DEPTH + (TRENCH_DEPTH - ABYSSAL_DEPTH) * (0.6 + 0.4 * f);
+          if (elev[i] > target) elev[i] += (target - elev[i]) * TRENCH_DEEPENING;
+        }
       } else if (bmap.collision[i]) {
         uplift[i] = Math.max(uplift[i], 1.3 * OROGENY_RATE * conv);
       } else if (bmap.overriding[i]) {
@@ -216,14 +230,70 @@ export function stepTectonics(state: WorldState, plates: Plate[], dt: number): B
   //    so it runs every tick regardless of dt.
   for (let i = 0; i < n; i++) {
     if (bmap.newCrust[i] || bmap.subducting[i]) continue;
-    if (rock[i] === RockType.Oceanic && elev[i] < 0 && elev[i] > ABYSSAL_DEPTH) {
-      elev[i] += (ABYSSAL_DEPTH - elev[i]) * OCEAN_COOLING_RATE;
+    // Volcanic edifices (seamounts, islands) ride on the cooling floor: the floor
+    // under them deepens, their own height above it stays.
+    const floor = ABYSSAL_DEPTH + state.edifice[i];
+    if (rock[i] === RockType.Oceanic && elev[i] < 0 && elev[i] > floor) {
+      elev[i] += (floor - elev[i]) * OCEAN_COOLING_RATE;
     }
   }
   return bmap;
 }
 
-function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: BoundaryMap): void {
+/**
+ * Overriding rank per plate, fixed for the tick: the more continental plate
+ * overrides, ties broken by id. Every contest between two plates (who keeps a
+ * cell, who subducts) uses it, so a boundary behaves as one coherent line.
+ */
+function overridingRank(state: WorldState, nPlates: number): Float64Array {
+  const n = state.grid.cellCount;
+  const cont = new Float64Array(nPlates);
+  const size = new Float64Array(nPlates);
+  for (let i = 0; i < n; i++) {
+    const p = state.plateId[i];
+    size[p]++;
+    if (isBuoyant(state.rockType[i])) cont[p]++;
+  }
+  const rank = new Float64Array(nPlates);
+  for (let p = 0; p < nPlates; p++) rank[p] = (size[p] > 0 ? cont[p] / size[p] : 0) + p * 1e-6;
+  return rank;
+}
+
+/**
+ * For a cell no plate claimed this step: -1 if, by their velocities (not their
+ * discrete steps), the plates meeting there are pulling apart (a real rift).
+ * Otherwise the neighbour cell to fill it from: one on the plate closing in the
+ * fastest, whose own crust replaces the copy when it next steps (no collision),
+ * or the cell itself if no other plate touches it.
+ */
+function gapFiller(state: WorldState, plates: Plate[], i: number): number {
+  const grid = state.grid;
+  const pos = grid.positions;
+  const plate = state.plateId;
+  const p = plate[i];
+  const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+  const wp = plates[p].velocity;
+  const vpx = wp[1] * z - wp[2] * y, vpy = wp[2] * x - wp[0] * z, vpz = wp[0] * y - wp[1] * x;
+  let fill = i;
+  let fillAlong = Infinity;
+  for (let k = grid.nbrOffsets[i], e = grid.nbrOffsets[i + 1]; k < e; k++) {
+    const j = grid.nbrList[k];
+    const q = plate[j];
+    if (q === p) continue;
+    const wq = plates[q].velocity;
+    const rx = wq[1] * z - wq[2] * y - vpx, ry = wq[2] * x - wq[0] * z - vpy, rz = wq[0] * y - wq[1] * x - vpz;
+    let dx = pos[j * 3] - x, dy = pos[j * 3 + 1] - y, dz = pos[j * 3 + 2] - z;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+    const along = rx * dx + ry * dy + rz * dz; // > 0: q recedes from this cell
+    const rl = Math.hypot(rx, ry, rz);
+    if (rl > 1e-12 && along / rl > DIVERGENT_DOT) return -1;
+    if (along < fillAlong) { fillAlong = along; fill = j; }
+  }
+  return fill;
+}
+
+function advect(state: WorldState, inverse: (Float64Array | null)[], rank: Float64Array, plates: Plate[], bmap: BoundaryMap): void {
   const grid = state.grid;
   const n = grid.cellCount;
   const pos = grid.positions;
@@ -236,6 +306,10 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   const press = state.subsurfacePressure;
   const magma = state.magmaPressure;
   const frac = state.fracture;
+  const swell = state.swell;
+  const nSwell = new Float32Array(n);
+  const edifice = state.edifice;
+  const nEdifice = new Float32Array(n);
 
   const nPlate = new Float32Array(n);
   const nFrac = new Float32Array(n); // new crust is unbroken (0)
@@ -244,20 +318,6 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   const nSed = new Float32Array(n);
   const nPress = new Float32Array(n);
   const nMagma = new Float32Array(n);
-
-  // Overriding rank per plate, fixed for this step: the more continental plate
-  // overrides, ties broken by id. Choosing the winner per plate pair (instead of
-  // per cell by height) keeps sutures coherent; per-cell height contests let the
-  // winning rows thicken and win again, growing interleaved "fingers".
-  const nPlates = inverse.length;
-  const cont = new Float64Array(nPlates);
-  const size = new Float64Array(nPlates);
-  for (let i = 0; i < n; i++) {
-    size[plate[i]]++;
-    if (isBuoyant(rock[i])) cont[plate[i]]++;
-  }
-  const rank = new Float64Array(nPlates);
-  for (let p = 0; p < nPlates; p++) rank[p] = (size[p] > 0 ? cont[p] / size[p] : 0) + p * 1e-6;
 
   const candPlates = new Int32Array(8);
   const claimP = new Int32Array(8);
@@ -295,6 +355,23 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
     }
 
     if (claims === 0) {
+      const f = gapFiller(state, plates, i);
+      if (f >= 0) {
+        // A step-timing gap, not a rift: the plates are closing (or sliding) and the
+        // slower one has merely not stepped yet. Fill it from the approaching plate,
+        // whose own crust replaces the copy on its next step. (Opening ocean floor
+        // here cut troughs, and then river valleys, through collision belts.)
+        nPlate[i] = plate[f];
+        nElev[i] = elev[f];
+        nRock[i] = rock[f];
+        nSed[i] = 0;
+        nPress[i] = 0;
+        nMagma[i] = magma[f];
+        nFrac[i] = frac[f];
+        nSwell[i] = swell[f];
+        nEdifice[i] = edifice[f];
+        continue;
+      }
       // Divergent gap: the trailing plate grows fresh oceanic crust.
       nPlate[i] = plate[i];
       nElev[i] = RIDGE_DEPTH;
@@ -303,14 +380,11 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
       continue;
     }
 
-    // Winner: buoyant (continental/sedimentary) crust beats oceanic crust; between
-    // crust of the same kind the higher-ranked (overriding) plate wins.
+    // Winner: the overriding (higher-ranked) plate always keeps the cell. Letting
+    // buoyant crust win regardless let a strip of continent on the subducting
+    // plate plow straight through the other plate as a "finger".
     let w = 0;
-    for (let c = 1; c < claims; c++) {
-      const ba = isBuoyant(rock[claimJ[c]]) ? 1 : 0;
-      const bb = isBuoyant(rock[claimJ[w]]) ? 1 : 0;
-      if (ba > bb || (ba === bb && rank[claimP[c]] > rank[claimP[w]])) w = c;
-    }
+    for (let c = 1; c < claims; c++) if (rank[claimP[c]] > rank[claimP[w]]) w = c;
     const jw = claimJ[w];
     nPlate[i] = claimP[w];
     nElev[i] = elev[jw];
@@ -319,14 +393,22 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
     nPress[i] = press[jw];
     nMagma[i] = magma[jw];
     nFrac[i] = frac[jw];
+    nSwell[i] = swell[jw];
+    nEdifice[i] = edifice[jw];
 
     for (let c = 0; c < claims; c++) {
       if (c === w) continue;
       const jl = claimJ[c];
       if (jl === jw) continue;
-      if (isBuoyant(rock[jl]) && isBuoyant(rock[jw])) {
+      if (isBuoyant(rock[jl]) && isBuoyant(nRock[i])) {
         // Continent–continent: the consumed crust thickens the winner.
         nElev[i] += COLLISION_THICKENING * Math.max(0, elev[jl]) + 60;
+      } else if (isBuoyant(rock[jl])) {
+        // Continental crust cannot subduct: it docks onto the overriding plate's
+        // margin (terrane accretion) and the cell becomes continental.
+        nRock[i] = rock[jl];
+        nElev[i] = Math.max(elev[jl], nElev[i]) + 60;
+        nFrac[i] = Math.max(nFrac[i], frac[jl]);
       } else {
         // Subduction feeds the overriding side's magma chamber.
         nMagma[i] += 0.15;
@@ -348,6 +430,8 @@ function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: Bound
   press.set(nPress);
   magma.set(nMagma);
   frac.set(nFrac);
+  swell.set(nSwell);
+  edifice.set(nEdifice);
 }
 
 function conserve(before: Float32Array, after: Float32Array): void {
@@ -363,7 +447,7 @@ function conserve(before: Float32Array, after: Float32Array): void {
   }
 }
 
-function classifyBoundaries(state: WorldState, plates: Plate[], dt: number, bmap: BoundaryMap): void {
+function classifyBoundaries(state: WorldState, plates: Plate[], rank: Float64Array, dt: number, bmap: BoundaryMap): void {
   const grid = state.grid;
   const n = grid.cellCount;
   const pos = grid.positions;
@@ -371,7 +455,6 @@ function classifyBoundaries(state: WorldState, plates: Plate[], dt: number, bmap
   const list = grid.nbrList;
   const plate = state.plateId;
   const rock = state.rockType;
-  const elev = state.elevation;
   const spacing = grid.spacing;
 
   for (let i = 0; i < n; i++) {
@@ -415,7 +498,7 @@ function classifyBoundaries(state: WorldState, plates: Plate[], dt: number, bmap
       if (mine && theirs) bmap.collision[i] = 1;
       else if (mine && !theirs) bmap.overriding[i] = 1;
       else if (!mine && theirs) bmap.subducting[i] = 1;
-      else if (elev[i] > elev[bestJ] || (elev[i] === elev[bestJ] && p < q)) bmap.overriding[i] = 1;
+      else if (rank[p] > rank[q]) bmap.overriding[i] = 1;
       else bmap.subducting[i] = 1;
     } else if (norm > DIVERGENT_DOT) {
       bmap.type[i] = BoundaryType.Divergent;

@@ -36,10 +36,26 @@ Deviations from the original plan (with reasons):
     has half a step and carries the remainder (may go negative), so average speeds are exact.
     Separate per-plate clocks let one plate jump while its neighbor waited. (A continuous
     sub-cell parcel scheme was tried: on the irregular grid it churned ~20% of cells per tick
-    and eroded coastlines.) Each cell pulls crust from the back-rotated position (no claim =
-    new ridge crust at -2000 m, 2+ claims = collision, buoyant crust wins). Advection
+    and eroded coastlines.) Each cell pulls crust from the back-rotated position.
+    2+ claims: the higher-ranked (more continental) plate ALWAYS keeps the cell; arriving
+    continental crust that loses docks onto it (terrane accretion: the cell turns
+    continental) or thickens it (continent-continent). Letting buoyant crust always win let
+    continental strips on the subducting plate plow through as straight "fingers". Ocean-
+    ocean subduction uses the same rank (per-cell height contests flip-flopped).
+    No claim: new ridge crust at -2000 m only if the plates there are pulling apart by
+    their velocities (gapFiller); a gap from step timing (the follower has not stepped yet)
+    is filled from the approaching plate, which overwrites the copy without a collision.
+    Opening ocean there cut troughs, then river valleys, through collision belts. Advection
     renormalizes subsurface water and sediment totals (resampling would otherwise create
     water — this flooded seed 0 before the fix)
+  - Trenches: a subducting boundary cell sinks 50%/tick toward a depth between 60% and 100%
+    of the way from ABYSSAL_DEPTH to TRENCH_DEPTH (-9500), by convergence rate. Deepening
+    the crust bit by bit never got below abyssal depth: each plate step consumes the old
+    trench cell
+  - Volcanic edifices (`edifice`): hotspot rock on oceanic crust rides on the cooling floor
+    (cooling relaxes toward ABYSSAL_DEPTH + edifice), so seamount chains survive
+  - Continental hotspot uplift is thermal (`swell`): it decays SWELL_DECAY/tick once the
+    crust leaves the plume. Permanent uplift dragged straight ridges across continents
   - Fracture (not in the plan): at the catastrophe each plate gets a fracture intensity =
     crack cells (weighted by vented pressure) / sqrt(plate cells), normalized. It sets 55%
     of the initial plate speed (pressure 15%), and the per-cell `fracture` field (strongest
