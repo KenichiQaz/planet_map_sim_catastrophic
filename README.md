@@ -4,6 +4,8 @@ A browser planet simulator that breaks a world apart and exports what is left as
 
 A water canopy collapses, the supercontinent fractures into plates, and fountains of subsurface water flood the surface. Then seven eras of tectonics, volcanism, erosion and climate shape the planet. The result is exported as a 2048×1024 parchment-style map.
 
+**[▶ Try it in your browser](https://kenichiqaz.github.io/planet_map_sim_catastrophic/)**: no install needed.
+
 ![Exported fantasy map of seed 42](docs/images/map-seed-42.jpg)
 
 ## Contents
@@ -77,7 +79,7 @@ You can link to a specific run, or automate one, with query parameters:
 | `?run` | Start the simulation on load |
 | `?export` | Render the map when the run finishes |
 
-For example, `http://localhost:5173/?seed=42&tilt=23.5&run&export` reproduces the map at the top of this page.
+For example, [`?seed=42&tilt=23.5&run&export`](https://kenichiqaz.github.io/planet_map_sim_catastrophic/?seed=42&tilt=23.5&run&export) reproduces the map at the top of this page.
 
 ## How it works
 
