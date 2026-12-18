@@ -4,6 +4,7 @@ import { subdivide, cellLatitude, cellsWithinHops } from '../src/core/icosphere.
 import { createWorldState } from '../src/core/world.ts';
 import { BiomeType } from '../src/core/types.ts';
 import { finalWorld } from './full-run.ts';
+import { computeCurrents, stepOcean } from '../src/core/ocean.ts';
 
 function oceanWorld(tilt: number) {
   const s = createWorldState(subdivide(5));
@@ -69,4 +70,66 @@ test('step9: windward slopes wetter than lee; deserts in rain shadows', () => {
   assert(wN > 10 && lN > 10, 'not enough relief to compare');
   assert(wSum / wN > lSum / lN, 'windward not wetter than leeward');
   assert(shadowDeserts > 0, 'no rain-shadow deserts');
+});
+
+test('ocean currents: gyres run poleward on western ocean margins, equatorward on eastern ones', () => {
+  const s = finalWorld();
+  const { current } = computeCurrents(s);
+  const { positions: p, nbrOffsets: off, nbrList: L } = s.grid;
+  const E = s.elevation;
+  const sea = s.seaLevel;
+  let west = 0, nw = 0, east = 0, ne = 0;
+  for (let i = 0; i < s.grid.cellCount; i++) {
+    if (E[i] >= sea) continue;
+    const latDeg = (cellLatitude(s.grid, i) * 180) / Math.PI;
+    if (Math.abs(latDeg) < 15 || Math.abs(latDeg) > 45) continue;
+    const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+    const cl = Math.hypot(x, z);
+    let landEast = 0, land = 0;
+    for (let k = off[i]; k < off[i + 1]; k++) {
+      const j = L[k];
+      if (E[j] < sea) continue;
+      landEast += (p[j * 3] - x) * (z / cl) + (p[j * 3 + 2] - z) * (-x / cl);
+      land++;
+    }
+    if (!land) continue;
+    const north = current[i * 3] * (-y * x / cl) + current[i * 3 + 1] * cl + current[i * 3 + 2] * (-y * z / cl);
+    const poleward = north * Math.sign(latDeg);
+    if (landEast < 0) { west += poleward; nw++; } else { east += poleward; ne++; }
+  }
+  console.log(`      poleward flow: western margins ${(west / nw).toFixed(2)} (n ${nw}), eastern margins ${(east / ne).toFixed(2)} (n ${ne})`);
+  assert(nw > 50 && ne > 50, 'too few coastal cells');
+  assert(west / nw > 0.05, 'western boundary currents should run poleward');
+  assert(east / ne < -0.05, 'eastern boundary currents should run equatorward');
+});
+
+test('ocean currents move heat without creating it; upwelling cools eastern margins', () => {
+  const s = finalWorld();
+  const n = s.grid.cellCount;
+  const eq = new Float32Array(n).fill(15);
+  for (let i = 0; i < n; i++) eq[i] = 28 - 0.5 * Math.abs((cellLatitude(s.grid, i) * 180) / Math.PI);
+  const { anomaly } = stepOcean(s, eq);
+  let sum = 0, c = 0;
+  for (let i = 0; i < n; i++) if (s.elevation[i] < s.seaLevel) { sum += anomaly[i]; c++; }
+  assert(Math.abs(sum / c) < 1e-3, `mean ocean anomaly ${sum / c}`);
+  let lo = 0, hi = 0;
+  for (let i = 0; i < n; i++) { lo = Math.min(lo, anomaly[i]); hi = Math.max(hi, anomaly[i]); }
+  console.log(`      SST anomaly range ${lo.toFixed(1)}..${hi.toFixed(1)} °C`);
+  assert(lo < -2 && hi > 1, 'currents should create warm and cold anomalies');
+});
+
+test('mountains slow and block the wind', () => {
+  const s = finalWorld();
+  const n = s.grid.cellCount;
+  let high = 0, nh = 0, low = 0, nl = 0;
+  for (let i = 0; i < n; i++) {
+    const h = s.elevation[i] - s.seaLevel;
+    const lat = Math.abs((cellLatitude(s.grid, i) * 180) / Math.PI);
+    if (lat < 35 || lat > 55) continue; // westerlies: strong, steady wind
+    const speed = Math.hypot(s.windU[i], s.windV[i]);
+    if (h > 1500) { high += speed; nh++; } else if (h < 0) { low += speed; nl++; }
+  }
+  console.log(`      mean wind 35–55°: ocean ${(low / nl).toFixed(2)}, land >1500 m ${(high / nh).toFixed(2)} (n ${nh})`);
+  assert(nh > 5, 'too few high cells');
+  assert(high / nh < 0.85 * (low / nl), 'high terrain should slow the wind');
 });

@@ -24,6 +24,8 @@ Files:
   erosion.ts     stepErosion(state, eraPhase, order?)
   atmosphere.ts  solarInsolation, dailyInsolation, annualInsolation, stepAtmosphere,
                  assignBiomes, whittaker, orographicLift
+  ocean.ts       computeCurrents (zonal wind + gyre boundary currents + upwelling),
+                 stepOcean (SST advection -> anomaly, blown inland), inwardDirections
 Deviations from the original plan (with reasons):
   - Extra WorldState attributes: flowDir, precipitation, biome, magmaPressure, windU, windV,
     slope; extra scalars (canopy progress, eraIndex, seed, ...); hotspots: Float32Array
@@ -57,5 +59,13 @@ Deviations from the original plan (with reasons):
   - Wind = idealized three-cell circulation shifted with the season + thermal pressure
     gradient deflected by Coriolis. Precipitation = upwind moisture advection with
     orographic rain-out (rain shadows emerge)
+  - Mountains: wind loses up to 85% of its uphill component (WIND_BLOCK_RELIEF) and slows
+    with height (WIND_ROUGHNESS_HEIGHT); descending lee air warms (FOEHN_WARMING) and dries
+  - Ocean currents (not in the plan): interior currents follow the zonal wind only;
+    meridional transport runs in boundary currents (western intensified, poleward in
+    subtropical gyres; eastern equatorward with coastal upwelling, -7 °C). SST is
+    advected along currents, mean anomaly removed (heat moved, not made), and onshore
+    wind carries the anomaly inland. Currents and föhn use the previous tick's wind.
+    The SST field is warm-started per WorldState object (WeakMap cache)
 Verification (npm test):
   step1 grid · step5 tectonics · step6 hydrology · step7 volcanism · step8 erosion · step9 climate

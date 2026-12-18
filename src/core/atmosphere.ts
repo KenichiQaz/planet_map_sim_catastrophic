@@ -5,6 +5,7 @@
 import { cellLatitude } from './icosphere.ts';
 import { BiomeType, NO_BIOME } from './types.ts';
 import type { WorldState } from './world.ts';
+import { stepOcean, inwardDirections } from './ocean.ts';
 
 export const S0 = 1361; // W/m²
 export const LAPSE_RATE = 0.0065; // °C per metre
@@ -13,6 +14,12 @@ export const TEMP_PER_WATT = 0.17; // °C per W/m² of annual-mean insolation
 export const SHOCK_FACTOR = 2.5; // post-canopy temperature-gradient amplification (eras 1–2)
 export const PRECIP_TO_MM = 3000; // precipitation index -> mm/year for biome lookup
 export const PRECIP_SMOOTHING = 0.2; // EMA weight of each tick's precipitation
+/** °C of warming per unit of descent in the lee of a range (dry minus moist lapse, per km). */
+export const FOEHN_WARMING = 3.3;
+/** Wind speed is divided by 1 + height above sea / WIND_ROUGHNESS_HEIGHT. */
+export const WIND_ROUGHNESS_HEIGHT = 4000;
+/** Relief (m) at which a range blocks the uphill wind component completely. */
+export const WIND_BLOCK_RELIEF = 2500;
 const MOISTURE_ITERATIONS = 6;
 const CORIOLIS_STRENGTH = 1.0;
 
@@ -139,7 +146,9 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
   // Seasonal solar declination (degrees): the ITCZ and wind belts follow it.
   const declDeg = state.axialTilt * Math.sin((2 * Math.PI * dayOfYear) / 365.25);
 
-  // 1. Temperature: insolation, lapse rate, ocean moderation, mixing.
+  // 1. Temperature: insolation, lapse rate, ocean moderation, heat carried by ocean
+  //    currents, föhn warming in the lee of ranges, then mixing. Currents and föhn
+  //    use the previous tick's wind (stored in state.windU/V).
   const base = baseTemperatures(state);
   let T = new Float32Array(n);
   let mean = 0;
@@ -149,6 +158,15 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     let t = base[i] - LAPSE_RATE * Math.max(0, elev[i] - sea);
     if (elev[i] < sea) t = 0.8 * t + 0.2 * mean; // ocean heat capacity
     T[i] = t;
+  }
+  const b = new Float64Array(6);
+  const { anomaly } = stepOcean(state, T);
+  for (let i = 0; i < n; i++) {
+    T[i] += anomaly[i];
+    if (elev[i] >= sea) {
+      const lift = orographicLift(state, i, b);
+      if (lift < 0) T[i] += FOEHN_WARMING * Math.min(2, -lift);
+    }
   }
   for (let pass = 0; pass < 2; pass++) {
     const nt = new Float32Array(n);
@@ -171,8 +189,7 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
   const temp = state.temperature;
 
   // 2. Wind: three-cell circulation following the sun, plus thermal pressure
-  //    gradients deflected by Coriolis.
-  const b = new Float64Array(6);
+  //    gradients deflected by Coriolis; mountains block and slow it.
   let tmean = 0;
   for (let i = 0; i < n; i++) tmean += temp[i];
   tmean /= n;
@@ -199,6 +216,34 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     const c = Math.cos(theta), s = Math.sin(theta);
     u += fu * c + fv * s;
     v += -fu * s + fv * c;
+    if (elev[i] >= sea) {
+      // Terrain gradient (east/north, metres per neighbour step) and local relief.
+      const hi = Math.max(elev[i], sea);
+      let ge = 0, gn = 0, relief = 0;
+      for (let k = off[i], e = off[i + 1]; k < e; k++) {
+        const j = list[k];
+        const dh = Math.max(elev[j], sea) - hi;
+        relief = Math.max(relief, Math.abs(dh));
+        let dx = pos[j * 3] - px, dy = pos[j * 3 + 1] - py, dz = pos[j * 3 + 2] - pz;
+        const dl = Math.hypot(dx, dy, dz) || 1;
+        dx /= dl; dy /= dl; dz /= dl;
+        ge += dh * (dx * b[0] + dy * b[1] + dz * b[2]);
+        gn += dh * (dx * b[3] + dy * b[4] + dz * b[5]);
+      }
+      const gl = Math.hypot(ge, gn);
+      if (gl > 1e-6) {
+        // Remove part of the component blowing uphill: air flows around ranges.
+        const up = (u * ge + v * gn) / gl;
+        if (up > 0) {
+          const block = Math.min(0.85, relief / WIND_BLOCK_RELIEF);
+          u -= (block * up * ge) / gl;
+          v -= (block * up * gn) / gl;
+        }
+      }
+      const rough = 1 / (1 + (hi - sea) / WIND_ROUGHNESS_HEIGHT);
+      u *= rough;
+      v *= rough;
+    }
     state.windU[i] = u;
     state.windV[i] = v;
   }
@@ -214,9 +259,21 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     W[i * 3] = wx; W[i * 3 + 1] = wy; W[i * 3 + 2] = wz;
   }
   const rain = new Float32Array(n);
+  const descent = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const lift = elev[i] >= sea ? orographicLift(state, i, b) : 0;
     rain[i] = Math.min(0.85, 0.06 + 0.6 * Math.max(0, lift));
+    descent[i] = Math.max(0, -lift);
+  }
+  // Wind inflow weight per neighbour entry (fixed during the moisture iterations).
+  const dir = inwardDirections(grid);
+  const inflow = new Float32Array(list.length);
+  for (let i = 0; i < n; i++) {
+    for (let k = off[i], e = off[i + 1]; k < e; k++) {
+      const j = list[k];
+      const w = W[j * 3] * dir[k * 3] + W[j * 3 + 1] * dir[k * 3 + 1] + W[j * 3 + 2] * dir[k * 3 + 2];
+      inflow[k] = w > 0 ? w : 0;
+    }
   }
   let H = state.humidity;
   for (let it = 0; it < MOISTURE_ITERATIONS; it++) {
@@ -226,16 +283,12 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
         nh[i] = Math.max(0.1, Math.min(1, 0.35 + (0.65 * (temp[i] + 5)) / 35));
         continue;
       }
-      const px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2];
       let acc = 0, wsum = 0, avg = 0;
       const deg = off[i + 1] - off[i];
       for (let k = off[i], e = off[i + 1]; k < e; k++) {
         const j = list[k];
         avg += H[j];
-        let dx = px - pos[j * 3], dy = py - pos[j * 3 + 1], dz = pz - pos[j * 3 + 2];
-        const dl = Math.hypot(dx, dy, dz) || 1;
-        dx /= dl; dy /= dl; dz /= dl;
-        const w = Math.max(0, W[j * 3] * dx + W[j * 3 + 1] * dy + W[j * 3 + 2] * dz);
+        const w = inflow[k];
         acc += w * H[j] * (1 - rain[j]);
         wsum += w;
       }
@@ -253,6 +306,7 @@ export function stepAtmosphere(state: WorldState, dayOfYear: number): void {
     const t = temp[i];
     let p = H[i] * (0.8 + rain[i] * 2) * bandFactor(latDeg - 0.5 * declDeg);
     if (t > 18) p *= 1.2; // convective tropics
+    p *= Math.max(0.4, 1 - 0.5 * descent[i]); // sinking lee air warms and dries
     p *= Math.max(0.25, Math.min(1, (t + 30) / 40)); // cold air holds little moisture
     state.precipitation[i] = state.precipitation[i] * (1 - PRECIP_SMOOTHING) + p * PRECIP_SMOOTHING;
   }
