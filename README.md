@@ -166,4 +166,4 @@ bend PROOF.bend --verdict   # recheck with the verified kernel
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by the author. Open an issue if you would like to use this project.
+Released under the [BSD 3-Clause License](LICENSE). You may use, modify and redistribute the code, including in commercial projects, as long as you keep the copyright notice and do not use the author's name to endorse derived products. Maps you export with the simulator are yours to use.
