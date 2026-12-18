@@ -1,4 +1,5 @@
-// Marching squares over a scalar raster (wraps horizontally for equirectangular maps).
+// Marching squares over a scalar raster. Wraps horizontally when the projection's
+// left and right edges are the same meridian; NaN samples (off the map) are skipped.
 
 export type SegmentSink = (x1: number, y1: number, x2: number, y2: number) => void;
 
@@ -12,6 +13,7 @@ const CASES: number[][] = [
  * Emit iso-line segments at `level`. Samples sit at pixel centers; output
  * coordinates are multiplied by `scale` (for downsampled grids).
  * `mask(x, y)` may reject cells (e.g. skip underwater contours).
+ * `wrap` joins the last column to the first (cylindrical projections).
  */
 export function marchingSquares(
   v: Float32Array,
@@ -21,16 +23,18 @@ export function marchingSquares(
   scale: number,
   emit: SegmentSink,
   mask?: (x: number, y: number) => boolean,
+  wrap = true,
 ): void {
   const ex = new Float64Array(4);
   const ey = new Float64Array(4);
   for (let y = 0; y < h - 1; y++) {
-    for (let x = 0; x < w; x++) {
+    for (let x = 0, xe = wrap ? w : w - 1; x < xe; x++) {
       const x1 = x + 1 === w ? 0 : x + 1;
       const a = v[y * w + x];
       const b = v[y * w + x1];
       const c = v[(y + 1) * w + x1];
       const d = v[(y + 1) * w + x];
+      if (a !== a || b !== b || c !== c || d !== d) continue; // off the map
       const idx = (a >= level ? 1 : 0) | (b >= level ? 2 : 0) | (c >= level ? 4 : 0) | (d >= level ? 8 : 0);
       if (idx === 0 || idx === 15) continue;
       if (mask && !mask(x, y)) continue;

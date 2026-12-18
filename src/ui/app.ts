@@ -2,7 +2,9 @@
 // All worker communication lives here.
 
 import { GlobeRenderer } from '../rendering/globe.ts';
-import { exportMap } from '../rendering/map2d.ts';
+import { exportMap, MAP_STYLES, MAP_WIDTH, type MapStyleId } from '../rendering/map2d.ts';
+import { PROJECTIONS, getProjection, type ProjectionId } from '../rendering/projections.ts';
+import { upsample, type Upsampled } from '../rendering/raster.ts';
 import type { GlobeColorMode } from '../rendering/colors.ts';
 import { subdivide } from '../core/icosphere.ts';
 import { deserializeWorldState, serializeWorldState, cloneWorldState, type WorldState } from '../core/world.ts';
@@ -90,14 +92,39 @@ export function startApp(root: HTMLElement): void {
   progress.append(label, bar, stats);
   root.append(progress);
 
-  // Map preview overlay.
+  // Map studio overlay: live preview with style, projection and title options.
   const overlay = el('div', 'overlay hidden');
   const sheet = el('div', 'sheet');
   const mapSlot = el('div', 'map-slot');
   const actions = el('div', 'actions');
+  const select = <T extends string>(name: string, options: { id: T; label: string }[], initial: T) => {
+    const wrap = el('label', 'studio-field');
+    wrap.append(el('span', 'name', name));
+    const sel = el('select');
+    for (const o of options) {
+      const opt = el('option', '', o.label);
+      opt.value = o.id;
+      sel.append(opt);
+    }
+    sel.value = initial;
+    wrap.append(sel);
+    return { wrap, sel };
+  };
+  const styleSel = select('Style', MAP_STYLES, (query.get('style') as MapStyleId) ?? 'parchment');
+  const projSel = select('Projection', PROJECTIONS, (query.get('projection') as ProjectionId) ?? 'equirectangular');
+  const titleWrap = el('label', 'studio-field studio-title');
+  const titleOn = el('input');
+  titleOn.type = 'checkbox';
+  titleOn.checked = query.get('title') !== 'off';
+  const titleText = el('input');
+  titleText.type = 'text';
+  titleText.placeholder = 'Map title';
+  titleText.maxLength = 60;
+  titleWrap.append(titleOn, el('span', 'name', 'Title'), titleText);
+  const status = el('span', 'studio-status');
   const dl = el('button', 'primary', 'Download PNG');
   const close = el('button', '', 'Close');
-  actions.append(dl, close);
+  actions.append(styleSel.wrap, projSel.wrap, titleWrap, status, dl, close);
   sheet.append(mapSlot, actions);
   overlay.append(sheet);
   root.append(overlay);
@@ -109,7 +136,8 @@ export function startApp(root: HTMLElement): void {
   let running = false;
   let finalState: WorldState | null = null;
   let runParams: SimParams | null = null;
-  let lastMap: HTMLCanvasElement | null = null;
+  let studioUp: { state: WorldState; up: Upsampled } | null = null;
+  let previewToken = 0;
 
   const requestPreview = () => {
     if (running) return;
@@ -153,7 +181,7 @@ export function startApp(root: HTMLElement): void {
       running = false;
       setFormEnabled(form, true);
       label.textContent += ` · finished in ${(msg.elapsedMs / 1000).toFixed(1)} s`;
-      if (query.has('export')) void doExport(false);
+      if (query.has('export')) openStudio();
       return;
     }
     if (msg.type === 'error') {
@@ -196,28 +224,72 @@ export function startApp(root: HTMLElement): void {
     previewTimer = window.setTimeout(requestPreview, 200);
   });
 
-  const doExport = async (download: boolean) => {
-    if (!finalState || !runParams) return;
-    exportBtn.disabled = true;
-    const prev = exportBtn.textContent;
+  const PREVIEW_WIDTH = 1200;
+  const studioOptions = () => ({
+    style: styleSel.sel.value as MapStyleId,
+    projection: projSel.sel.value as ProjectionId,
+    title: titleOn.checked ? titleText.value.trim() || null : null,
+  });
+  const upsampledFor = (state: WorldState) => {
+    if (studioUp?.state !== state) studioUp = { state, up: upsample(state) };
+    return studioUp.up;
+  };
+  const setStudioBusy = (busy: boolean) => {
+    for (const c of [styleSel.sel, projSel.sel, titleOn, titleText, dl]) c.disabled = busy;
+  };
+
+  // Re-render the preview; a newer request supersedes an older one.
+  const renderPreview = async () => {
+    if (!finalState) return;
+    const token = ++previewToken;
+    const state = finalState;
+    status.textContent = 'Rendering preview…';
     try {
-      const map = await exportMap(finalState, { onStage: (s) => { exportBtn.textContent = `${s}…`; } });
-      lastMap = map;
+      const map = await exportMap(state, { ...studioOptions(), width: PREVIEW_WIDTH, upsampled: upsampledFor(state) });
+      if (token !== previewToken) return;
       mapSlot.replaceChildren(map);
-      overlay.classList.remove('hidden');
-      if (download) downloadPNG(map, `planet-${runParams.seed}.png`);
+      const proj = getProjection(projSel.sel.value);
+      status.textContent = `Preview · download is ${MAP_WIDTH}×${Math.round(MAP_WIDTH / proj.aspect)}`;
     } catch (err) {
       console.error(err);
-      stats.textContent = `Export failed: ${(err as Error).message}`;
-    } finally {
-      exportBtn.textContent = prev;
-      // A new run may have started while the map rendered: stay disabled until it finishes.
-      exportBtn.disabled = running || !finalState;
+      status.textContent = `Preview failed: ${(err as Error).message}`;
     }
   };
-  exportBtn.addEventListener('click', () => void doExport(true));
-  dl.addEventListener('click', () => {
-    if (lastMap && runParams) downloadPNG(lastMap, `planet-${runParams.seed}.png`);
+
+  const openStudio = () => {
+    if (!finalState || !runParams) return;
+    if (!titleText.value) titleText.value = `Planet ${runParams.seed}`;
+    overlay.classList.remove('hidden');
+    void renderPreview();
+  };
+  exportBtn.addEventListener('click', openStudio);
+  for (const c of [styleSel.sel, projSel.sel, titleOn]) c.addEventListener('change', () => void renderPreview());
+  let titleTimer = 0;
+  titleText.addEventListener('input', () => {
+    clearTimeout(titleTimer);
+    titleTimer = window.setTimeout(() => void renderPreview(), 300);
+  });
+
+  dl.addEventListener('click', async () => {
+    if (!finalState || !runParams) return;
+    const state = finalState;
+    const seed = runParams.seed;
+    setStudioBusy(true);
+    try {
+      const o = studioOptions();
+      const map = await exportMap(state, {
+        ...o,
+        upsampled: upsampledFor(state),
+        onStage: (st) => { status.textContent = `${st}…`; },
+      });
+      downloadPNG(map, `planet-${seed}-${o.style}-${o.projection}.png`);
+      status.textContent = `Saved ${map.width}×${map.height}`;
+    } catch (err) {
+      console.error(err);
+      status.textContent = `Export failed: ${(err as Error).message}`;
+    } finally {
+      setStudioBusy(false);
+    }
   });
 
   Object.assign(window, { __globe: globe });

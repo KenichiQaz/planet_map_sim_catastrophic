@@ -121,4 +121,19 @@ form .primary, .panel .export { width: 100%; margin-top: 6px; }
 .overlay.hidden { display: none; }
 .sheet { width: min(96vw, 1600px); }
 .map-slot canvas { width: 100%; height: auto; display: block; border-radius: 4px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6); }
-.actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; justify-content: flex-end; margin-top: 12px; }
+.map-slot { min-height: 120px; display: grid; place-items: center; }
+.map-slot canvas { max-height: calc(100vh - 140px); width: auto; max-width: 100%; }
+.studio-field { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.studio-field select, .studio-title input[type='text'] {
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+}
+.studio-title input[type='text'] { width: 170px; }
+.studio-title input[type='checkbox'] { accent-color: var(--accent); }
+.studio-title:has(input[type='checkbox']:not(:checked)) input[type='text'] { opacity: 0.4; }
+.studio-status { margin-right: auto; order: -1; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -2,13 +2,17 @@
 //  1. upsample level-5 WorldState fields to the level-7 icosphere by repeated
 //     edge-midpoint averaging (exact barycentric interpolation on level-5 faces),
 //     adding fine fbm detail so coasts and ridges aren't faceted;
-//  2. project onto an equirectangular W×H raster, finding each pixel's nearest
-//     level-7 cell with a coherent greedy walk and blending its neighborhood.
+//  2. project onto a W×H raster in any projection (projections.ts), finding each
+//     pixel's nearest level-7 cell with a coherent greedy walk and blending its
+//     neighborhood. Pixels outside the projection's outline are NaN / inside = 0.
 
 import { subdivide, nearestCell, type IcoGrid } from '../core/icosphere.ts';
 import type { WorldState } from '../core/world.ts';
 import { createNoise } from '../generation/noise.ts';
 import { deriveSeed } from '../core/random.ts';
+import { getProjection, type Projection } from './projections.ts';
+
+const EARTH_RADIUS = 6_371_000;
 
 export const EXPORT_GRID_LEVEL = 7;
 
@@ -29,6 +33,12 @@ export interface MapRaster {
   biome: Int8Array;
   /** Lake water depth per pixel (0 where no lake). */
   lake: Float32Array;
+  /** 1 where the pixel is on the map, 0 outside the projection's outline. */
+  inside: Uint8Array;
+  /** Ground metres per pixel along page x and y, for slope and hillshade. */
+  mppX: Float32Array;
+  mppY: Float32Array;
+  projection: Projection;
 }
 
 function hash(v: number): number {
@@ -75,35 +85,50 @@ export function upsample(state: WorldState, level = EXPORT_GRID_LEVEL): Upsample
   return { grid, elevation, biome, lakeDepth };
 }
 
-export function rasterize(state: WorldState, up: Upsampled, width: number, height: number): MapRaster {
+export function rasterize(
+  state: WorldState,
+  up: Upsampled,
+  width: number,
+  height: number,
+  proj: Projection = getProjection('equirectangular'),
+): MapRaster {
   const { grid, elevation, biome, lakeDepth } = up;
   const pos = grid.positions;
   const off = grid.nbrOffsets;
   const list = grid.nbrList;
   const size = width * height;
-  const outE = new Float32Array(size);
-  const outB = new Int8Array(size);
+  const outE = new Float32Array(size).fill(NaN);
+  const outB = new Int8Array(size).fill(-1);
   const outL = new Float32Array(size);
+  const inside = new Uint8Array(size);
+  const mppX = new Float32Array(size);
+  const mppY = new Float32Array(size);
   const sigma = grid.spacing * 0.75;
   const inv2s = 1 / (sigma * sigma);
   // Biomes are categorical: look them up at a domain-warped position so their
   // boundaries meander instead of tracing the level-7 cell outlines.
   const warp = createNoise(deriveSeed(state.seed, 78));
   const warpAmp = grid.spacing * 1.6;
-  let rowHint = 0;
+  const ll = new Float64Array(2);
+  // Unit vectors of the previous and current row, for metres-per-pixel.
+  let prevRow = new Float64Array(width * 3).fill(NaN);
+  let curRow = new Float64Array(width * 3).fill(NaN);
+  const fallbackMpp = (2 * Math.PI * EARTH_RADIUS) / width;
+  let hint = 0;
   let biomeHint = 0;
   for (let py = 0; py < height; py++) {
-    const lat = Math.PI / 2 - ((py + 0.5) / height) * Math.PI;
-    const cl = Math.cos(lat);
-    const y = Math.sin(lat);
-    let hint = rowHint;
+    curRow.fill(NaN);
     for (let px = 0; px < width; px++) {
-      const lon = ((px + 0.5) / width) * 2 * Math.PI - Math.PI;
+      if (!proj.inverse((px + 0.5) / width, (py + 0.5) / height, ll)) continue;
+      const lat = ll[0];
+      const lon = ll[1];
+      const cl = Math.cos(lat);
       const x = cl * Math.sin(lon);
+      const y = Math.sin(lat);
       const z = cl * Math.cos(lon);
+      curRow[px * 3] = x; curRow[px * 3 + 1] = y; curRow[px * 3 + 2] = z;
       const c = nearestCell(grid, x, y, z, hint);
       hint = c;
-      if (px === 0) rowHint = c;
       // Gaussian blend over the nearest cell and its ring of neighbors.
       let ws = 0, es = 0, ls = 0;
       const dc = 1 - (pos[c * 3] * x + pos[c * 3 + 1] * y + pos[c * 3 + 2] * z);
@@ -117,6 +142,7 @@ export function rasterize(state: WorldState, up: Upsampled, width: number, heigh
         ws += w; es += w * elevation[j]; ls += w * lakeDepth[j];
       }
       const idx = py * width + px;
+      inside[idx] = 1;
       outE[idx] = es / ws;
       outL[idx] = ls / ws;
       const wf = 9;
@@ -125,13 +151,39 @@ export function rasterize(state: WorldState, up: Upsampled, width: number, heigh
       let bz = z + warpAmp * warp.noise3(x * wf, y * wf + 31, z * wf);
       const bl = Math.hypot(bx, by, bz);
       bx /= bl; by /= bl; bz /= bl;
-      biomeHint = nearestCell(grid, bx, by, bz, px === 0 ? c : biomeHint);
+      biomeHint = nearestCell(grid, bx, by, bz, biomeHint || c);
       let b = biome[biomeHint];
       if (b < 0) b = biome[c]; // warped into the sea: fall back to the local cell
       outB[idx] = b;
+      // Ground distance to the left and upper pixels (chord ≈ arc at pixel scale);
+      // 0 when that neighbour is off the map, filled from the other side below.
+      if (px > 0 && curRow[px * 3 - 3] === curRow[px * 3 - 3]) {
+        mppX[idx] = Math.hypot(x - curRow[px * 3 - 3], y - curRow[px * 3 - 2], z - curRow[px * 3 - 1]) * EARTH_RADIUS;
+      }
+      if (prevRow[px * 3] === prevRow[px * 3]) {
+        mppY[idx] = Math.hypot(x - prevRow[px * 3], y - prevRow[px * 3 + 1], z - prevRow[px * 3 + 2]) * EARTH_RADIUS;
+      }
+    }
+    // Pixels with no left neighbour take the distance to their right neighbour.
+    for (let px = width - 2; px >= 0; px--) {
+      const i = py * width + px;
+      if (inside[i] && mppX[i] === 0) mppX[i] = mppX[i + 1] || fallbackMpp;
+    }
+    const t = prevRow; prevRow = curRow; curRow = t;
+  }
+  // Pixels with no upper neighbour take the distance to the pixel below.
+  for (let py = height - 2; py >= 0; py--) {
+    for (let px = 0; px < width; px++) {
+      const i = py * width + px;
+      if (inside[i] && mppY[i] === 0) mppY[i] = mppY[i + width] || fallbackMpp;
     }
   }
-  return { width, height, seaLevel: state.seaLevel, elevation: outE, biome: outB, lake: outL };
+  for (let i = 0; i < size; i++) {
+    if (!inside[i]) continue;
+    if (mppX[i] === 0) mppX[i] = fallbackMpp;
+    if (mppY[i] === 0) mppY[i] = fallbackMpp;
+  }
+  return { width, height, seaLevel: state.seaLevel, elevation: outE, biome: outB, lake: outL, inside, mppX, mppY, projection: proj };
 }
 
 /** Project a unit vector to equirectangular pixel coordinates. */
