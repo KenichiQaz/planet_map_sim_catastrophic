@@ -1,0 +1,365 @@
+// Tectonic engine: rigid plates rotating about Euler poles on a fixed icosphere.
+//
+// Motion model: each plate accumulates rotation angle; once it reaches ~one cell
+// spacing the plate takes a discrete step. Every cell then "pulls" crust from the
+// back-rotated position of each nearby plate:
+//   - one claim  -> crust moves in
+//   - no claim   -> divergent gap: fresh oceanic crust at ridge depth
+//   - 2+ claims  -> collision: the more buoyant crust wins, the other subducts
+// Boundaries are then classified every tick from relative plate velocity.
+
+import { nearestCell } from './icosphere.ts';
+import { BoundaryType, RockType } from './types.ts';
+import type { WorldState } from './world.ts';
+
+export type Vec3 = [number, number, number];
+
+export class Plate {
+  id: number;
+  /** Euler-pole vector: unit rotation axis × angular speed (radians per tectonic time unit). */
+  velocity: Vec3;
+  cells: Set<number>;
+  age: number;
+  type: 'continental' | 'oceanic';
+  /** Rotation accumulated since the plate's last discrete step (radians). */
+  pendingAngle: number;
+
+  constructor(id: number, velocity: Vec3, type: 'continental' | 'oceanic') {
+    this.id = id;
+    this.velocity = velocity;
+    this.cells = new Set();
+    this.age = 0;
+    this.type = type;
+    this.pendingAngle = 0;
+  }
+
+  get angularSpeed(): number {
+    return Math.hypot(this.velocity[0], this.velocity[1], this.velocity[2]);
+  }
+}
+
+export interface BoundaryMap {
+  type: Uint8Array; // BoundaryType
+  /** Plate id across the boundary, or -1. */
+  other: Int32Array;
+  /** Approach rate in cells per tick (positive = converging, negative = separating). */
+  convergence: Float32Array;
+  /** 1 if this cell is the overriding side of an ocean–continent / ocean–ocean convergence. */
+  overriding: Uint8Array;
+  /** 1 if this cell's crust is being subducted. */
+  subducting: Uint8Array;
+  /** 1 if continent–continent collision. */
+  collision: Uint8Array;
+  /** 1 if the cell was created as fresh crust this tick. */
+  newCrust: Uint8Array;
+}
+
+// Tunables (metres, per cell of convergence unless noted).
+export const STEP_FRACTION = 0.9; // discrete step size, in grid spacings
+export const RIDGE_DEPTH = -2000;
+export const ABYSSAL_DEPTH = -4500;
+export const OCEAN_COOLING_RATE = 0.012; // fraction toward ABYSSAL_DEPTH per tick (elapsed time, not plate speed)
+export const TRENCH_DEPTH = -7000;
+export const SUBDUCTION_RATE = 300;
+export const OROGENY_RATE = 260;
+export const MAX_OROGENIC_HEIGHT = 7500;
+export const RIFT_RATE = 150;
+export const COLLISION_THICKENING = 0.3; // fraction of the consumed continent's height added
+export const FRICTION_START = 0.001;
+export const FRICTION_END = 0.02;
+export const FRICTION_RAMP_YEARS = 400;
+const CONVERGENT_DOT = -0.2;
+const DIVERGENT_DOT = 0.2;
+
+export function createBoundaryMap(n: number): BoundaryMap {
+  return {
+    type: new Uint8Array(n),
+    other: new Int32Array(n).fill(-1),
+    convergence: new Float32Array(n),
+    overriding: new Uint8Array(n),
+    subducting: new Uint8Array(n),
+    collision: new Uint8Array(n),
+    newCrust: new Uint8Array(n),
+  };
+}
+
+/** Rebuild each plate's cell set from state.plateId. */
+export function syncPlateCells(state: WorldState, plates: Plate[]): void {
+  for (const p of plates) p.cells.clear();
+  for (let i = 0; i < state.grid.cellCount; i++) plates[state.plateId[i]]?.cells.add(i);
+}
+
+/** Rotation matrix (row-major 3x3) for angle `a` about unit axis k. */
+function rotationMatrix(k: Vec3, a: number): Float64Array {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  const t = 1 - c;
+  const [x, y, z] = k;
+  return Float64Array.of(
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  );
+}
+
+function isBuoyant(rock: number): boolean {
+  return rock !== RockType.Oceanic;
+}
+
+/** Advance tectonics by one tick. `dt` is tectonic time (0 = frozen plates). */
+export function stepTectonics(state: WorldState, plates: Plate[], dt: number): BoundaryMap {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const bmap = createBoundaryMap(n);
+
+  // 1. Velocity damping: friction rises as the planet ages.
+  const ramp = Math.min(1, state.simulationYear / FRICTION_RAMP_YEARS);
+  const friction = FRICTION_START + (FRICTION_END - FRICTION_START) * ramp;
+  const damp = Math.max(0, 1 - friction * dt);
+  for (const p of plates) {
+    p.velocity[0] *= damp;
+    p.velocity[1] *= damp;
+    p.velocity[2] *= damp;
+    p.age += dt;
+  }
+
+  // 2. Discrete plate steps.
+  if (dt > 0) {
+    const stepAngle = grid.spacing * STEP_FRACTION;
+    const inverse: (Float64Array | null)[] = new Array(plates.length).fill(null);
+    let anyMove = false;
+    for (const p of plates) {
+      const w = p.angularSpeed;
+      if (w <= 0) continue;
+      p.pendingAngle = Math.min(p.pendingAngle + w * dt, stepAngle * 2);
+      if (p.pendingAngle >= stepAngle) {
+        p.pendingAngle -= stepAngle;
+        const axis: Vec3 = [p.velocity[0] / w, p.velocity[1] / w, p.velocity[2] / w];
+        inverse[p.id] = rotationMatrix(axis, -stepAngle);
+        anyMove = true;
+      }
+    }
+    if (anyMove) {
+      advect(state, inverse, bmap);
+      syncPlateCells(state, plates);
+    }
+  }
+
+  // 3. Boundary classification from relative velocity.
+  classifyBoundaries(state, plates, dt, bmap);
+
+  // 4. Boundary processes.
+  const elev = state.elevation;
+  const rock = state.rockType;
+  for (let i = 0; i < n; i++) {
+    const t = bmap.type[i];
+    if (t === BoundaryType.Convergent) {
+      const conv = bmap.convergence[i];
+      if (bmap.subducting[i]) {
+        elev[i] = Math.max(TRENCH_DEPTH, elev[i] - SUBDUCTION_RATE * conv);
+      } else if (bmap.collision[i]) {
+        elev[i] += 1.3 * OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+      } else if (bmap.overriding[i]) {
+        const f = isBuoyant(rock[i]) ? 1 : 0.4; // island arcs grow slower than cordilleras
+        elev[i] += f * OROGENY_RATE * conv * Math.max(0, 1 - elev[i] / MAX_OROGENIC_HEIGHT);
+      }
+    } else if (t === BoundaryType.Divergent && isBuoyant(rock[i])) {
+      // Continental rifting: the crust thins and sags into a rift valley.
+      elev[i] = Math.max(-600, elev[i] + RIFT_RATE * bmap.convergence[i]);
+    }
+  }
+
+  // 5. Oceanic crust away from ridges cools, densifies and sinks toward abyssal
+  //    depth. Cooling depends on elapsed time, so it runs every tick regardless of dt.
+  for (let i = 0; i < n; i++) {
+    if (rock[i] === RockType.Oceanic && elev[i] < 0 && elev[i] > ABYSSAL_DEPTH && bmap.type[i] === BoundaryType.None) {
+      elev[i] += (ABYSSAL_DEPTH - elev[i]) * OCEAN_COOLING_RATE;
+    }
+  }
+  return bmap;
+}
+
+function advect(state: WorldState, inverse: (Float64Array | null)[], bmap: BoundaryMap): void {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const pos = grid.positions;
+  const off = grid.nbrOffsets;
+  const list = grid.nbrList;
+  const plate = state.plateId;
+  const elev = state.elevation;
+  const rock = state.rockType;
+  const sed = state.sediment;
+  const press = state.subsurfacePressure;
+  const magma = state.magmaPressure;
+
+  const nPlate = new Float32Array(n);
+  const nElev = new Float32Array(n);
+  const nRock = new Float32Array(n);
+  const nSed = new Float32Array(n);
+  const nPress = new Float32Array(n);
+  const nMagma = new Float32Array(n);
+
+  const candPlates = new Int32Array(8);
+  const claimP = new Int32Array(8);
+  const claimJ = new Int32Array(8);
+
+  for (let i = 0; i < n; i++) {
+    // Plates that could reach this cell: its own and its neighbors'.
+    let nc = 0;
+    candPlates[nc++] = plate[i];
+    for (let k = off[i], e = off[i + 1]; k < e; k++) {
+      const q = plate[list[k]];
+      let dup = false;
+      for (let c = 0; c < nc; c++) if (candPlates[c] === q) { dup = true; break; }
+      if (!dup) candPlates[nc++] = q;
+    }
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    let claims = 0;
+    for (let c = 0; c < nc; c++) {
+      const p = candPlates[c];
+      const R = inverse[p];
+      let j: number;
+      if (R) {
+        const sx = R[0] * x + R[1] * y + R[2] * z;
+        const sy = R[3] * x + R[4] * y + R[5] * z;
+        const sz = R[6] * x + R[7] * y + R[8] * z;
+        j = nearestCell(grid, sx, sy, sz, i);
+      } else {
+        j = i;
+      }
+      if (plate[j] === p) {
+        claimP[claims] = p;
+        claimJ[claims] = j;
+        claims++;
+      }
+    }
+
+    if (claims === 0) {
+      // Divergent gap: the trailing plate grows fresh oceanic crust.
+      nPlate[i] = plate[i];
+      nElev[i] = RIDGE_DEPTH;
+      nRock[i] = RockType.Oceanic;
+      bmap.newCrust[i] = 1;
+      continue;
+    }
+
+    // Winner: buoyant (continental/sedimentary) crust first, then the higher surface.
+    let w = 0;
+    for (let c = 1; c < claims; c++) {
+      const a = claimJ[c];
+      const b = claimJ[w];
+      const ba = isBuoyant(rock[a]) ? 1 : 0;
+      const bb = isBuoyant(rock[b]) ? 1 : 0;
+      if (ba > bb || (ba === bb && elev[a] > elev[b])) w = c;
+    }
+    const jw = claimJ[w];
+    nPlate[i] = claimP[w];
+    nElev[i] = elev[jw];
+    nRock[i] = rock[jw];
+    nSed[i] = sed[jw];
+    nPress[i] = press[jw];
+    nMagma[i] = magma[jw];
+
+    for (let c = 0; c < claims; c++) {
+      if (c === w) continue;
+      const jl = claimJ[c];
+      if (jl === jw) continue;
+      if (isBuoyant(rock[jl]) && isBuoyant(rock[jw])) {
+        // Continent–continent: the consumed crust thickens the winner.
+        nElev[i] += COLLISION_THICKENING * Math.max(0, elev[jl]) + 60;
+      } else {
+        // Subduction feeds the overriding side's magma chamber.
+        nMagma[i] += 0.15;
+      }
+      nSed[i] += sed[jl] * 0.5; // accretionary wedge
+      nPress[i] += press[jl]; // stored water is carried, not destroyed
+    }
+  }
+
+  // Nearest-neighbor resampling can duplicate or drop a source cell. Stored water
+  // and sediment are conserved quantities, so renormalize their totals.
+  conserve(press, nPress);
+  conserve(sed, nSed);
+
+  plate.set(nPlate);
+  elev.set(nElev);
+  rock.set(nRock);
+  sed.set(nSed);
+  press.set(nPress);
+  magma.set(nMagma);
+}
+
+function conserve(before: Float32Array, after: Float32Array): void {
+  let a = 0;
+  let b = 0;
+  for (let i = 0; i < before.length; i++) {
+    a += before[i];
+    b += after[i];
+  }
+  if (b > 0 && a > 0) {
+    const k = a / b;
+    for (let i = 0; i < after.length; i++) after[i] *= k;
+  }
+}
+
+function classifyBoundaries(state: WorldState, plates: Plate[], dt: number, bmap: BoundaryMap): void {
+  const grid = state.grid;
+  const n = grid.cellCount;
+  const pos = grid.positions;
+  const off = grid.nbrOffsets;
+  const list = grid.nbrList;
+  const plate = state.plateId;
+  const rock = state.rockType;
+  const elev = state.elevation;
+  const spacing = grid.spacing;
+
+  for (let i = 0; i < n; i++) {
+    const p = plate[i];
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    const wp = plates[p].velocity;
+    // Surface velocity of my plate at this cell: ω × x
+    const vpx = wp[1] * z - wp[2] * y;
+    const vpy = wp[2] * x - wp[0] * z;
+    const vpz = wp[0] * y - wp[1] * x;
+    let bestAlong = 0;
+    let bestRel = 0;
+    let bestJ = -1;
+    for (let k = off[i], e = off[i + 1]; k < e; k++) {
+      const j = list[k];
+      const q = plate[j];
+      if (q === p) continue;
+      const wq = plates[q].velocity;
+      const rx = wq[1] * z - wq[2] * y - vpx;
+      const ry = wq[2] * x - wq[0] * z - vpy;
+      const rz = wq[0] * y - wq[1] * x - vpz;
+      let dx = pos[j * 3] - x, dy = pos[j * 3 + 1] - y, dz = pos[j * 3 + 2] - z;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      dx /= dl; dy /= dl; dz /= dl;
+      const along = rx * dx + ry * dy + rz * dz; // >0: other plate recedes from me
+      if (bestJ < 0 || Math.abs(along) > Math.abs(bestAlong)) {
+        bestAlong = along;
+        bestRel = Math.hypot(rx, ry, rz);
+        bestJ = j;
+      }
+    }
+    if (bestJ < 0) continue;
+    const q = plate[bestJ];
+    bmap.other[i] = q;
+    const norm = bestRel > 1e-12 ? bestAlong / bestRel : 0;
+    bmap.convergence[i] = (-bestAlong * dt) / spacing;
+    if (norm < CONVERGENT_DOT) {
+      bmap.type[i] = BoundaryType.Convergent;
+      const mine = isBuoyant(rock[i]);
+      const theirs = isBuoyant(rock[bestJ]);
+      if (mine && theirs) bmap.collision[i] = 1;
+      else if (mine && !theirs) bmap.overriding[i] = 1;
+      else if (!mine && theirs) bmap.subducting[i] = 1;
+      else if (elev[i] > elev[bestJ] || (elev[i] === elev[bestJ] && p < q)) bmap.overriding[i] = 1;
+      else bmap.subducting[i] = 1;
+    } else if (norm > DIVERGENT_DOT) {
+      bmap.type[i] = BoundaryType.Divergent;
+    } else {
+      bmap.type[i] = BoundaryType.Transform;
+    }
+  }
+}

@@ -1,0 +1,47 @@
+import { test, assert } from './harness.ts';
+import { generateWorld } from '../src/generation/index.ts';
+import { triggerCatastrophe, stepFountains, stepCanopyCollapse } from '../src/generation/catastrophe.ts';
+import { stepTectonics } from '../src/core/plates.ts';
+import { stepVolcanism } from '../src/core/volcanism.ts';
+import { cellsWithinHops, nearestCell } from '../src/core/icosphere.ts';
+import { DEFAULT_PARAMS, RockType, BoundaryType } from '../src/core/types.ts';
+
+test('step7: volcanic arcs beside trenches; hotspot island chains', () => {
+  const params = { ...DEFAULT_PARAMS, seed: 42 };
+  const s = generateWorld(params);
+  const plates = triggerCatastrophe(s, params);
+  const n = s.grid.cellCount;
+  s.windU.fill(1); // steady westerly for tephra
+  const trenchAge = new Int32Array(n).fill(-1000);
+  let eruptions = 0;
+  for (let t = 0; t < 200; t++) {
+    stepCanopyCollapse(s, t);
+    stepFountains(s);
+    const b = stepTectonics(s, plates, t < 110 ? 1 : 0.4);
+    eruptions += stepVolcanism(s, b, t < 110 ? 1 : 0.4);
+    for (let i = 0; i < n; i++) if (b.type[i] === BoundaryType.Convergent && b.subducting[i]) trenchAge[i] = t;
+    s.simulationYear++;
+  }
+  // Arc peaks: high cells within 3 hops of a recent trench.
+  let arcPeaks = 0;
+  const near: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (s.elevation[i] <= 1500) continue;
+    cellsWithinHops(s.grid, i, 3, near);
+    if (near.some((j) => trenchAge[j] > 150)) arcPeaks++;
+  }
+  // Hotspots: oceanic crust raised well above abyssal depth around each plume.
+  let chains = 0;
+  const hs = s.hotspots;
+  for (let h = 0; h < hs.length; h += 3) {
+    const c = nearestCell(s.grid, hs[h], hs[h + 1], hs[h + 2]);
+    cellsWithinHops(s.grid, c, 6, near);
+    const raised = near.filter((j) => s.rockType[j] === RockType.Oceanic && s.elevation[j] > -1500).length;
+    if (raised >= 3) chains++;
+  }
+  console.log(`      eruptions ${eruptions}, arc peaks >1500m near trenches ${arcPeaks}, hotspot chains ${chains}/${hs.length / 3}`);
+  assert(eruptions > 50, `too few eruptions (${eruptions})`);
+  assert(arcPeaks > 20, `too few arc peaks (${arcPeaks})`);
+  assert(hs.length / 3 >= 3 && hs.length / 3 <= 6, 'hotspot count');
+  assert(chains >= Math.ceil(hs.length / 6), `hotspot chains ${chains}`);
+});

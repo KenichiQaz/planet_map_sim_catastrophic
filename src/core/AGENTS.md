@@ -1,0 +1,54 @@
+Purpose: Shared grid geometry, world state buffer, TypeScript types, and the per-tick simulation
+engines (tectonics, volcanism, hydrology, erosion, atmosphere) used by the worker pipeline.
+Ownership: All modules import from core; nothing in core imports from siblings.
+Local contracts:
+  - IcoGrid is the only grid type; expose subdivide(level: number) => IcoGrid (memoized)
+  - WorldCell data is TypedArray-backed for cache efficiency (no object arrays): one
+    Float32Array per attribute in CELL_ATTRIBUTES (world.ts), all transferable
+  - Level 5 = 10,242 cells (simulation), level 7 = 163,842 cells (export)
+  - neighbors array: each cell index maps to 5 or 6 neighbor indices
+  - Subdivision is append-only: level-k vertices are the first N_k vertices of level k+1, and
+    midParents records each new vertex's edge endpoints (used for upsampling)
+  - Units: elevation in metres vs. a fixed datum (initial sea level 0); water volumes in
+    metre·cells (cells are ~equal area); slopes in radians with VERTICAL_EXAGGERATION = 60
+Files:
+  types.ts       RockType, BiomeType (12 Whittaker), BoundaryType, SimParams, DEFAULT_PARAMS
+  random.ts      mulberry32, deriveSeed, randomUnitVector
+  heap.ts        typed-array MinHeap (priority flood, continent growth)
+  icosphere.ts   subdivide, nearestCell (greedy walk), cellsWithinHops, lat/lon of a cell
+  world.ts       WorldState, createWorldState, cloneWorldState, (de)serializeWorldState
+  plates.ts      Plate, stepTectonics(state, plates, dt) => BoundaryMap
+  volcanism.ts   createHotspots, stepVolcanism(state, boundaries, dt), erupt
+  hydrology.ts   solveSeaLevel, stepHydrology(state) => { order, filled }, isRiver,
+                 sequesterExcessWater (mantle hydration of excess flood water)
+  erosion.ts     stepErosion(state, eraPhase, order?)
+  atmosphere.ts  solarInsolation, dailyInsolation, annualInsolation, stepAtmosphere,
+                 assignBiomes, whittaker, orographicLift
+Deviations from the original plan (with reasons):
+  - Extra WorldState attributes: flowDir, precipitation, biome, magmaPressure, windU, windV,
+    slope; extra scalars (canopy progress, eraIndex, seed, ...); hotspots: Float32Array
+  - Plate motion is discrete pull-advection: a plate steps ~0.9 cell spacings once enough
+    rotation accumulates; each cell pulls crust from the back-rotated position (no claim =
+    new ridge crust at -2000 m, 2+ claims = collision, buoyant crust wins). Advection
+    renormalizes subsurface water and sediment totals (resampling would otherwise create
+    water — this flooded seed 0 before the fix)
+  - Oceanic cooling relaxes toward -4500 m at 1.2%/tick of elapsed time, independent of
+    plate speed (the plan's 0.5 m/tick never drained the post-flood ocean)
+  - flowDir: ocean cells are -1; coastal land cells point at their ocean neighbor so rivers
+    can be drawn to the coast. River incision + sediment transport live in erosion.ts only
+  - RIVER_THRESHOLD = 5 precipitation-weighted cells (~10 upstream cells): post-catastrophe
+    continents are too narrow at level 5 for the plan's ~50
+  - Mantle hydration (not in the plan): from the climate-lock era on, if the sea would leave
+    less than MIN_LAND_FRACTION (25%) dry, 3% of the excess water per tick returns to the
+    mantle. Without it, slow plates or extra water left all-ocean planets (0.3–8% land)
+  - Soil creep is mass-conserving pairwise diffusion (it used to only lower land)
+  - River mouths build deltas up to 1 m below sea level and never lower the sea floor
+  - Volcanism reads wind from state.windU/windV; magma rate 0.025, eruption sigma 1.0 hop,
+    hotspot 150 m/tick (weaker values erased seamount chains via ocean cooling)
+  - Temperature uses daily-mean insolation (handles polar day/night, so high tilt warms the
+    poles). The plan's noon formula is kept as solarInsolation(). T = -45 + 0.17·I °C
+  - Wind = idealized three-cell circulation shifted with the season + thermal pressure
+    gradient deflected by Coriolis. Precipitation = upwind moisture advection with
+    orographic rain-out (rain shadows emerge)
+Verification (npm test):
+  step1 grid · step5 tectonics · step6 hydrology · step7 volcanism · step8 erosion · step9 climate
